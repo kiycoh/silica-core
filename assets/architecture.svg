@@ -49,11 +49,11 @@
   <text x="44" y="210" class="band">AGENT LOOP</text>
   <rect x="44" y="220" width="1072" height="64" fill="#161b22" stroke="#30363d"/>
   <text x="60" y="242" class="hdr">Conversational orchestrator <tspan class="sub" font-weight="400">· litellm · tool dispatch · context compaction</tspan></text>
-  <text x="60" y="261" class="sub"><tspan class="cy" font-weight="700">agent-directed → FSM:</tspan>  <tspan class="mono">/ingest</tspan> · <tspan class="mono">/organize</tspan> · <tspan class="mono">/report</tspan></text>
+  <text x="60" y="261" class="sub"><tspan class="cy" font-weight="700">agent-directed → FSM:</tspan>  <tspan class="mono">/nucleate</tspan> · <tspan class="mono">/organize</tspan> · <tspan class="mono">/report</tspan></text>
   <text x="60" y="277" class="sub"><tspan fill="#6e7681" font-weight="700">direct (no LLM) → kernel:</tspan>  <tspan class="mono">/find /graph /embed /cooccur /map /find /status /undo /revert</tspan></text>
 
   <path d="M580,284 L580,315" stroke="#38bdf8" stroke-width="1.6" fill="none" marker-end="url(#ac)"/>
-  <text x="588" y="303" class="note">start ingest run</text>
+  <text x="588" y="303" class="note">start nucleate run</text>
 
   <!-- ============ SOURCES ============ -->
   <text x="44" y="310" class="band">INGRESS · SOURCES (adapters)</text>
@@ -68,7 +68,7 @@
   <text x="452" y="394" class="note">staged files</text>
 
   <!-- ============ INJECTOR FSM + CAPABILITIES ============ -->
-  <text x="44" y="400" class="band">INGEST PIPELINE</text>
+  <text x="44" y="400" class="band">NUCLEATE PIPELINE</text>
 
   <!-- FSM hero -->
   <rect x="44" y="410" width="800" height="152" fill="#111a24" stroke="#38bdf8" stroke-width="1.4"/>
