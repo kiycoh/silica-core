@@ -1,13 +1,13 @@
-# silica-agent has been renamed to silica-harness
+# silica-agent has been renamed to silica-core
 
 This package exists only to redirect. Installing it installs
-[`silica-harness`](https://pypi.org/project/silica-harness/), which is where
+[`silica-core`](https://pypi.org/project/silica-core/), which is where
 the project now lives, and the `silica` command keeps working.
 
 Install the new name directly:
 
 ```
-uv tool install silica-harness      # or: pipx install silica-harness
+uv tool install 'silica-core[mcp]'      # or: pipx install 'silica-core[mcp]'
 ```
 
-Source, issues and documentation: https://github.com/kiycoh/silica-harness
+Source, issues and documentation: https://github.com/kiycoh/silica-core
