@@ -118,8 +118,35 @@ no headings), so on a PDF hit widen `width` (1200-1500) rather than reading
 the page: five 1500-char windows cost 60% less than five page reads
 (measured 2026-09-09).
 
+A note a conversion or a cut wrote, whose frontmatter carries
+`source_sha256` and names a `source_file` that is not a `.md`, counts as
+that file wherever the ranking says "document": a source takes its best
+note's rank in each list before the fusion (an exact tie falls to the
+smallest note's path), the pool is the top sources with every ranked note
+of each, and `per_doc` limits the sections of one source (ADR-0181). A book
+cut into 38 part notes had escaped all three and was found 0.51 to 0.55 of
+the time against 0.72 as one PDF (2026-11-28). The file named is the key
+whether it is there or not (parts synced before their PDF, kept after it,
+or converted from outside the root, which is keyed by its absolute path).
+A hit's `path` is still the note. Such a note's frontmatter and any section
+of fewer than 3 words are no passage: counted by source they took a book's
+two hits from the page that answers. A line `<!-- p. N -->` alone on it,
+outside a fenced block, starts a section titled `p. N`, as a PDF's page is;
+a heading inside the page cuts it again, and the half after it is titled
+`p. N` too. The document-level index never reads the marker lines, so a page
+number is no word of a book. A note that also says `document: true` is its
+file's list of parts (the note a cut leaves beside the PDF): a pointer, so
+no section of it is a hit and none is embedded. On a question in a chapter
+title's words that list ranked fifth and the page that answers sixth, and
+not counting it against `per_doc` left the page sixth (review's probe,
+2026-11-28). It is still indexed, ranks its file, is listed in `documents`
+and `silica_files`, and is read by its path; it is never counted `unseen`,
+since no `exclude` could bring it into the hits. Told from the note's own
+frontmatter, so an index built before needs no rebuild. A `document: true`
+note that names no source holds its own text and stays a hit.
+
 Reply: `{query, hits: [{path, section, line, version, score, matched_terms, coverage, window, source?, source_state?}],
-documents: [{path, score, matched_terms, coverage}], candidates, unseen?, excluded?, terms_absent, terms_near?,
+documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
@@ -158,6 +185,14 @@ terms_absent_in_scope?, scope: {folder, docs, unconverted, failed}, index}`.
   10.0 and 252 s with the reply as shipped, paired interval on tokens
   [+116,062, +294,061] (probe p2c recheck, 10 lists; the first p2c run and
   p2b gave the same direction).
+  `exclude`, `unseen` and `candidates` count notes, not sources (ADR-0181):
+  the parts of a shown book not yet shown are still unseen, and excluding
+  the ones read serves its next ones. A source passed by its own path leaves
+  whole, the file too when it is indexed beside its parts, and `excluded`
+  counts the notes that left; so, unlike 0.13.0, excluding a converted
+  note's original takes the note out. A `documents` row of several parts
+  carries `parts` and the source's own path when that is a file under the
+  root, else its best-ranked note's.
 
 - A hit on a `.md` a conversion wrote carries `source` (the original) and
   `source_state` (`current`, `stale`, `unverifiable`, as in `silica_files`),
@@ -309,6 +344,24 @@ extract_path?}`.
   own markdown examples as structure. `page_map` names only the pages the
   served slice covers (the page it opens on, plus every page starting inside
   it), so a 500-page book costs no page table per read.
+- A note with page markers (`<!-- p. N -->`, ADR-0181) serves `section="p. N"`
+  from that marker to the next, never to the next heading of the outline,
+  and only on an exact page: `p. 3` is never `p. 32`. A heading inside a
+  marked page, read by its title, ends with that page; a part's own title,
+  above its first marker, runs to its next heading of that level as before.
+- A PDF served from its list of parts (`document: true`, see search) serves
+  `section="p. N"` from the part whose marker opens page N: the reply is that
+  part's read of the page, so `path`, `start`, `end` and `version` are the
+  part's (cite it and carry its `version`) and `source` still names the PDF.
+  The parts are the list's own links that name this PDF, looked for where a
+  cut writes them (the folder named as the list, then beside it) and at
+  their own path, so a read right after a cut finds them with no index and
+  no walk of the root (a walk was 6.6 s a read on 109,304 documents,
+  2026-11-28); parts moved elsewhere are found through the index once it
+  has read them. With no
+  section the PDF's path serves the list, its outline. A page no part marks
+  (before the first chapter, past the last, or a book cut before the marker)
+  is `error.not_found`, never a neighbouring page.
 - `extract_path` is that text on disk. Hand it to the harness's own reader:
   `grep -n` there returns a line number `silica_read(path, start=…)` serves
   verbatim. It is a cache — rebuilt when the PDF changes, under no `version`
