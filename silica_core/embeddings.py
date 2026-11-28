@@ -432,6 +432,26 @@ def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> N
     _legacy_rows_path().unlink(missing_ok=True)
 
 
+def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:
+    """Drop from the map of the store each of `rels` whose rows sit at other
+    offsets than `offsets_of(rel)`, the ones it would be embedded at now, so
+    the next build embeds it again though its mtime did not move: a note
+    embedded before page markers cut it holds that version's (ADR-0181). One
+    already at these offsets keeps its rows, and `offsets_of`, which reads the
+    note, runs only for a note the store holds. Dropped rows stay in
+    `embed.q8` until that build copies only the kept ones."""
+    try:
+        meta = orjson.loads(_meta_path().read_bytes())
+    except (OSError, ValueError):  # nothing embedded yet, or a map `load` refuses too: no row to drop
+        return
+    docs = meta.get("docs", {})
+    stale = [rel for rel in rels if rel in docs and docs[rel]["offsets"] != offsets_of(rel)]
+    for rel in stale:
+        del docs[rel]
+    if stale:
+        _paths.atomic_write_bytes(_meta_path(), orjson.dumps(meta))
+
+
 def _scores(rows: _Rows, q: array) -> list[float]:
     """One cosine per row; numpy when it is there, plain Python when not.
     Imported by name so the type checker never opens numpy's stubs (they
