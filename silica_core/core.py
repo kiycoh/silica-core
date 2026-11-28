@@ -13,7 +13,7 @@ import os
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Annotated, Any, Callable
 
@@ -58,6 +58,12 @@ _NO_EMBEDDER = ("needs SILICA_EMBEDDING_BASE_URL (an OpenAI-compatible /v1/embed
 # have each build prune the other's entries.
 INDEX = "lexical"
 _HEADING = re.compile(r"(?m)^(?=#{1,4} )")
+# ADR-0108's page marker, alone on its line: a part note cut from a PDF opens
+# each page's text with one, and ADR-0181 makes it start a section, so a part
+# is searched page by page as the PDF itself is. The second form also finds
+# fence lines, because a marker quoted in a fenced block is not the note's page.
+_MARK = re.compile(r"(?m)^<!-- p\. (\d+) -->\r?$\n?")
+_MARK_OR_FENCE = re.compile(r"(?m)^(?:<!-- p\. (\d+) -->\r?$| {0,3}(`{3,}|~{3,}))")
 _PAGE = re.compile(r"p\.?\s*(\d+)", re.I)
 _WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 _TEXT_SUFFIXES = frozenset({".md", ".txt", ".rst", ".csv", ".json", ".yaml", ".yml", ".toml", ".xml", ".html"})
@@ -304,12 +310,94 @@ def _is_text(full: Path) -> bool:
 
 def _split(text: str):
     """(offset, section text) per heading-delimited section; the preamble
-    before the first heading is a section too."""
-    off = 0
-    for part in _HEADING.split(text):
-        if part.strip():
-            yield off, part
-        off += len(part)
+    before the first heading is a section too. A page marker starts one as
+    well (ADR-0181). A heading inside a fence still cuts, as it always has:
+    making headings fence-aware would move the sections, and so the vectors,
+    of every note already indexed."""
+    cuts = sorted({0, *(m.start() for m in _HEADING.finditer(text)), *(off for off, _n in _page_marks(text))})
+    for start, end in zip(cuts, cuts[1:] + [len(text)]):
+        if (part := text[start:end]).strip():
+            yield start, part
+
+
+def _page_marks(text: str) -> list[tuple[int, int]]:
+    """(offset, page) of each page marker that opens a section: alone on its
+    line and outside a fenced block (ADR-0181). A block counts only once a
+    line of its own character, at least as long and with nothing after it,
+    closes it: CommonMark runs an unclosed one to the end, but a text layer's
+    stray `~~~E~~` (OCR, 1 note of 275 in the G2 bench, 2026-11-28) would
+    then have hidden 7 of that note's 15 pages."""
+    if "<!-- p. " not in text:  # nearly every note: one substring scan, no regex
+        return []
+    marks: list[tuple[int, int]] = []
+    inside = 0  # where the fenced block being skipped ends
+    for m in _MARK_OR_FENCE.finditer(text):
+        if m.start() < inside:
+            continue
+        if (run := m.group(2)) is None:
+            marks.append((m.start(), int(m.group(1))))
+        elif close := re.compile(rf"(?m)^ {{0,3}}{run[0]}{{{len(run)},}}[ \t]*\r?$").search(text, m.end()):
+            inside = close.end()
+    return marks
+
+
+def _unmarked(text: str) -> str:
+    """`text` without the lines of its page markers: what the document-level
+    index reads (ADR-0181). Indexed as words they made "article 104" rank a
+    part for holding page 104, and every page number a term of every book."""
+    out, at = [], 0
+    for off, _n in _page_marks(text):
+        m = _MARK.match(text, off)
+        out.append(text[at:off])
+        at = m.end() if m else off
+    return "".join(out) + text[at:] if out else text
+
+
+def _source_of(rel: str, text: str) -> str:
+    """The file `rel` is a part of, which the search counts as one document
+    with it (ADR-0181): the `source_file` named by a `.md` that a conversion
+    or a cut wrote (it carries `source_sha256`); else `rel` itself. The name
+    is the key whether or not the file is there now, so parts synced before
+    their PDF, or kept after it, still group (review of 2026-11-28); only a
+    `documents` row asks whether it exists (`_listed`). A `.md` is never a
+    source: two notes naming each other, or one naming a plain note, would
+    have made `exclude` of one take out the other. Unlike `_conversion_of`, no
+    same-stem sibling stands in and nothing is hashed, because a build runs
+    this on every note it reads and a 40 MB PDF is 16 ms of hashing (2026-11-04)."""
+    if not rel.lower().endswith(".md") or "source_sha256" not in text:
+        return rel
+    from silica_core.kernel.write.frontmatter import split
+
+    data, _raw, _body = split(text)
+    named = data.get("source_file") if isinstance(data, dict) and data.get("source_sha256") else None
+    if not isinstance(named, str) or not named.strip() or named.strip().lower().endswith(".md"):
+        return rel
+    try:
+        return _rel(named)
+    except ValueError:
+        # Outside the root (a conversion on another machine writes its absolute
+        # path): keyed by that absolute path, which starts with "/" as no
+        # root-relative path the index holds ever does, so it cannot collide.
+        key = os.path.normpath(os.path.join(str(_root()), named.strip())).replace("\\", "/")
+        return key if key.startswith("/") else "/" + key
+
+
+def _lists_parts(rel: str, text: str) -> bool:
+    """Whether `rel` is its document's list of parts, the note a cut (or a
+    split conversion) leaves beside the file: `document: true` in a note that
+    names a source (`_source_of`). A pointer and not evidence (ADR-0181): on
+    a question in a chapter title's words the list ranked fifth and the page
+    that answers sixth (review's probe, 2026-11-28), and freeing its slot of
+    the book's two hits left the page sixth all the same. Keyed on the flag,
+    not on "a note with a source and no heading", because a converted note
+    with no heading is all text. A `document: true` note naming no source (a
+    deep research's parent) holds its own prose, so it stays."""
+    if "document" not in text or _source_of(rel, text) == rel:
+        return False
+    from silica_core.kernel.write.frontmatter import split
+
+    data = split(text)[0]
+    return isinstance(data, dict) and bool(data.get("document"))
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +576,11 @@ def _flush(store, meta: dict, failed: dict) -> None:
     """Everything the build knows so far, on disk: the store, the stamps with
     a `built_at` so the next run is incremental, the failures."""
     store.save()
-    meta["built_at"] = time.time()
+    # The second stamp is this engine's: every note it has stamped has its
+    # source read (ADR-0181), and a 0.13.0 build sharing the folder moves
+    # `built_at` alone, so a search scans the notes only when the two differ:
+    # the scan is 9.9 ms at 65,000 stamps, at every search (2026-11-28).
+    meta["built_at"] = meta["source_built_at"] = time.time()
     _paths.atomic_write_bytes(_meta_path(), orjson.dumps(meta))
     _paths.atomic_write_bytes(_paths.index_dir() / "failures.json", orjson.dumps(failed))
     # The dir's name is a one-way digest of the root, so without this nothing
@@ -530,7 +622,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     meta = _load_meta()
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
-        meta = {"built_at": None, "stamps": {}, "no_text": {}, "tokenizer": TOKENIZER_VERSION}
+        meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {},
+                "tokenizer": TOKENIZER_VERSION}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
         store = get_store(INDEX)
         if rebuild:  # a unit key of a rebuilt file would otherwise outlive the offset it names
@@ -541,6 +634,40 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
         root = _root()
         live = _notes() if live is None else live
+        sources: dict[str, str] = meta.setdefault("sources", {})  # note -> the file it is a part of; absent = itself
+        # The stamp each note's source was read at (ADR-0181). Kept per note, not
+        # per index: a 0.13.0 process sharing this folder (the plugin does)
+        # stamps notes it indexes and reads no source for them, so a note whose
+        # stamp moved past this one is read again here, from its head, before
+        # the loop below can save anything. A note left behind by an interrupt
+        # still differs, so the next build reads it: nothing partial passes as
+        # done. On an index from before ADR-0181 that is every note, once: 0.76 s
+        # over 5,050 notes, 2,000 of them parts, page cache warm (2026-11-28).
+        source_at: dict[str, float] = meta.setdefault("source_at", {})
+        marked: set[str] = set()
+        for rel in [r for r, mt in stamps.items() if r.lower().endswith(".md") and source_at.get(r) != mt]:
+            head = _head(root / rel)
+            sources.pop(rel, None)
+            if (src := _source_of(rel, head)) != rel:
+                sources[rel] = src
+            source_at[rel] = stamps[rel]
+            if _page_marks(head):
+                # Indexed by a version that read its page numbers as words: read
+                # again below, though its mtime will not move. Its vectors are
+                # embedded again only when they sit at other offsets than its
+                # pages' (0.13.0's), not when this change's first revision put
+                # them there already.
+                del stamps[rel]
+                marked.add(rel)
+            elif src != rel and _lists_parts(rel, head):
+                # A list of parts embeds as nothing now, but 0.13.0 embedded it
+                # as a note, and those vectors put its book third where a build
+                # here has it fifth (ADR-0181): `forget` drops them, as no
+                # offsets are the ones it would be embedded at
+                marked.add(rel)
+        if marked:
+            from silica_core import embeddings
+            embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
         changed, failed = 0, {}
         last_flush = time.monotonic()
         todo = [(rel, mt) for rel, mt in live.items()
@@ -577,9 +704,14 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 except OSError as e:
                     failed[rel] = str(e)
                     continue
-            store.upsert(rel, Path(rel).stem, text)
+            # a page number is no word of a book (ADR-0181): the store never sees the markers
+            store.upsert(rel, Path(rel).stem, text if rel.lower().endswith(".pdf") else _unmarked(text))
             stamps[rel] = mt
             skipped.pop(rel, None)
+            sources.pop(rel, None)
+            if (src := _source_of(rel, text)) != rel:
+                sources[rel] = src
+            source_at[rel] = mt
             changed += 1
             if time.monotonic() - last_flush > _FLUSH_S:
                 _flush(store, meta, failed)
@@ -593,6 +725,10 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:
             store.remove(gone)
+        # also what a 0.13.0 process sharing the folder unstamped without knowing these maps
+        for gone in [p for p in {**sources, **source_at} if p not in stamps]:
+            sources.pop(gone, None)
+            source_at.pop(gone, None)
         _flush(store, meta, failed)
         # Every live document is now stamped, skipped or failed, so the state is
         # known without another walk: only the failures are still pending.
@@ -767,7 +903,21 @@ def _iso(ts: float) -> str:
 # 2. search
 # ---------------------------------------------------------------------------
 
-_section_cache: dict[tuple[str, float], tuple[str, list[tuple[int, str, Counter, int, str]]]] = {}
+# Characters of text the section cache holds, least recently used out first.
+# A pool of sources reads every ranked part of 15 books (ADR-0181), hundreds
+# of notes a search, and the cache it replaces kept 64 files and was cleared
+# whole past them: 600 parts re-tokenized at each search, 8.7 s against 0.074
+# s on 0.13.0 (2026-11-28). Text, not files, because what a note costs is its
+# size. Sized to hold a pool twice: 15 books of a library in parts are ~330
+# parts and ~12M characters (151 books, 3,305 parts, median 33,738). Full of
+# real part text it is 867 notes and 227 MB of RSS, ~9.5 bytes a character,
+# the token counters most of it (G2's parts, 2026-11-28). An LRU over a pool
+# larger than this misses on every note, as the 64-file cap did.
+_SECTION_CACHE_CHARS = 24_000_000
+_section_cache: OrderedDict[tuple[str, float], tuple[str, list[tuple[int, str, Counter, int, str]]]] = OrderedDict()
+# The warm-up thread embeds through `_sections_of` while a search reads it,
+# and an OrderedDict is not safe to iterate while another thread evicts.
+_SECTION_LOCK = threading.Lock()
 
 
 def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]]]:
@@ -779,7 +929,12 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
     rel, unit = _split_key(key)
     full = _root() / rel
     stamp = (rel, full.stat().st_mtime)
-    if stamp not in _section_cache:
+    with _SECTION_LOCK:
+        entry = _section_cache.get(stamp)
+        if entry is not None:
+            _section_cache.move_to_end(stamp)
+    if entry is None:
+        part_of = False
         if full.suffix.lower() == ".pdf":
             text, pages, _reason = _pdf_text(rel, full)
             bounds = [p["offset"] for p in pages] + [len(text)]
@@ -790,8 +945,34 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
             parts = _code_units(rel, text)
         else:
             text = _read(full)
-            parts = [(off, part, part.splitlines()[0].lstrip("#").strip() if part.startswith("#") else "")
-                     for off, part in _split(text)]
+            # A note cut from or converted from a file (ADR-0181) has no passage
+            # in its frontmatter (the title, the file's name): counted by source,
+            # that preamble and a bare `# Title` won a book's two hits over the
+            # page that answers (review of 2026-11-28). A plain note keeps both.
+            from silica_core.kernel.write.frontmatter import split
+
+            part_of = _source_of(rel, text) != rel
+            fm_end = len(text) - len(split(text)[2]) if part_of else 0
+            parts, page = [], None
+            # A list of parts is no section, so never a hit and never embedded:
+            # read from the note, not the index, so an index built before needs
+            # no backfill for it (ADR-0181)
+            for off, part in [] if part_of and _lists_parts(rel, text) else _split(text):
+                title = part.splitlines()[0].lstrip("#").strip() if part.startswith("#") else ""
+                if mark := _MARK.match(part):
+                    # titled as a PDF's page is (ADR-0181), and the marker line
+                    # left out of what is counted, embedded and windowed
+                    page = int(mark.group(1))
+                    title, off, part = f"p. {page}", off + mark.end(), part[mark.end():]
+                elif page is not None:
+                    # A heading inside a page still cuts it, but the half after
+                    # it is that page too: titled by its heading, reading the hit
+                    # ran on to the next heading, through the pages that follow.
+                    title = f"p. {page}"
+                if off < fm_end:
+                    off, part = fm_end, part[fm_end - off:]
+                if part.strip():
+                    parts.append((off, part, title))
         secs = []
         # The tf is the body's. A code unit's title — the qualified symbol —
         # is a field the document stage reads (the index upserts it as the
@@ -804,11 +985,16 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
         # docs/baseline/2026-09-11-title-boost.md.
         for off, part, title in parts:
             tf = Counter(_tokens(part))
+            if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
+                continue
             secs.append((off, part, tf, sum(tf.values()), title))
-        if len(_section_cache) > 64:
-            _section_cache.clear()
-        _section_cache[stamp] = (text, secs)
-    text, secs = _section_cache[stamp]
+        entry = (text, secs)
+        with _SECTION_LOCK:
+            _section_cache[stamp] = entry
+            held = sum(len(t) for t, _s in _section_cache.values())
+            while held > _SECTION_CACHE_CHARS and len(_section_cache) > 1:  # the entry just read stays
+                held -= len(_section_cache.popitem(last=False)[1][0])
+    text, secs = entry
     return text, (secs if unit is None else [s for s in secs if s[0] == unit])
 
 
@@ -878,12 +1064,21 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     else:
         leg = {"state": "ready"}
     hybrid = leg["state"] == "ready"
-    state = index_state(live=live)
+    meta = _load_meta()
+    state = index_state(meta, live=live)
+    # A note stamped without its source read (an index from before ADR-0181,
+    # or a 0.13.0 process sharing this folder indexed it): a refresh with
+    # nothing else to read reads those notes' heads (`_build_index`).
+    read_at = meta.get("source_at", {})
+    unsourced = meta.get("source_built_at") != meta.get("built_at") and any(
+        read_at.get(r) != mt for r, mt in meta.get("stamps", {}).items() if r.lower().endswith(".md"))
     if warm["state"] != "warming" and (
-            state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)):
+            state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
+            or (state["state"] == "ready" and unsourced)):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(rebuild=state["state"] == "cold", embed=embeddings.lazy_embed(), live=live,
                             wait=False)["index"]
+        meta = _load_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
     store = get_store(INDEX)
     group_terms = [set(_tokens(q)) for q in groups]
@@ -940,24 +1135,43 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             dense_docs = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
             leg["docs"] = len({_split_key(dk)[0] for dk in best})
     fuse = hybrid or len(groups) > 1
+    # A note that is a part of a file counts as that file wherever the search
+    # says "document": the ranking, the pool and the per-document limit
+    # (ADR-0181). A book cut into 38 part notes escaped all three and was
+    # found 0.51 to 0.55 of the time against 0.72 as one PDF (gate G2,
+    # 2026-11-28, 100 questions). A plain note, a PDF and a code unit are
+    # their own source, so they rank as before.
+    sources: dict[str, str] = meta.get("sources", {})
+    # one ranking per group, plus the dense one: the fused order is by rank; a
+    # note or unit keeps its best raw score and the union of its terms
+    lex: dict[str, tuple[float, set]] = {}
+    for ranking in rankings:
+        for p, sc, m in ranking:
+            sc0, m0 = lex.get(p, (0.0, set()))
+            lex[p] = (max(sc0, sc), m0 | m)
+    lists: list[list[str]] = [[p for p, _s, _m in ranking] for ranking in rankings]
+    if hybrid:
+        lists.append([p for p, _c in dense_docs])
+    members: dict[str, dict[str, None]] = {}  # source -> its ranked notes or units, as an ordered set
+    for ranked in lists:
+        for p in ranked:
+            members.setdefault(sources.get(p, p), {})[p] = None
+    # a source takes its best member's rank in each list before the fusion, so
+    # a book's best words and its best vector may come from different parts
+    by_source = [list(dict.fromkeys(sources.get(p, p) for p in ranked)) for ranked in lists]
     if not fuse:
-        docs = rankings[0]
+        ranked_sources = by_source[0]
     else:
-        # one ranking per group, plus the dense one: the fused order is by
-        # rank; a document keeps its best raw score and the union of its terms
-        lex: dict[str, tuple[float, set]] = {}
-        for ranking in rankings:
-            for p, sc, m in ranking:
-                sc0, m0 = lex.get(p, (0.0, set()))
-                lex[p] = (max(sc0, sc), m0 | m)
-        lists: list[list[Any]] = [[p for p, _s, _m in ranking] for ranking in rankings]
-        if hybrid:
-            lists.append([p for p, _c in dense_docs])
-        fused = _rrf(lists)
-        docs = [(p, *lex.get(p, (0.0, set()))) for p in sorted(fused, key=lambda p: (-fused[p], p))]
+        fused = _rrf(by_source)
+        # an exact tie falls to the smallest note's path, as 0.13.0 broke it by
+        # the note's own: by the source key a converted note sorted as its PDF
+        ranked_sources = sorted(fused, key=lambda s: (-fused[s], min(members[s])))
     # What the caller already read leaves the ranking before the cut, so the
     # pool and the hits are the next best rather than the same five again;
     # a path that names nothing ranked is no error, it simply removes nothing.
+    # A note read leaves its source, which keeps the rank its notes earned; a
+    # source named by its own path leaves whole, with every note of it, the
+    # file itself too when it is indexed beside its parts.
     gone: set[str] = set()
     if exclude:
         drop = set()
@@ -966,21 +1180,37 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                 drop.add(_rel(x))
             except ValueError:
                 continue  # outside the root ranks nothing anyway
-        gone = {_split_key(p)[0] for p, _s, _m in docs} & drop
-        docs = [d for d in docs if _split_key(d[0])[0] not in gone]
-    top = docs[: _pool(k)]
+        for s, ms in members.items():
+            kept = {} if s in drop else {p: None for p in ms if _split_key(p)[0] not in drop}
+            gone |= {_split_key(p)[0] for p in ms if p not in kept}  # what left, not what was named
+            members[s] = kept
+        ranked_sources = [s for s in ranked_sources if members[s]]
+    # a pooled source scores as its best note and matches every term any of its notes does
+    top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
+            set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in ranked_sources[: _pool(k)]]
     dense = dict(dense_docs)  # a document's best section cosine, for `documents`
     text_all = " ".join(groups)
     weights = store.query_idf(_query_terms(text_all))
     secs: list[tuple[str, int, str, Counter, int, str]] = []
     texts: dict[str, str] = {}
-    for path, _score, _matched in top:
-        rel = _split_key(path)[0]
-        try:
-            texts[rel], parts = _sections_of(path)
-        except OSError:
-            continue
-        secs.extend((rel, off, part, tf, dl, title) for off, part, tf, dl, title in parts)
+    # A pooled part with no section (a list of parts, ADR-0181) is never a hit,
+    # so counted `unseen` it held the count above 0 through every `exclude`
+    unshowable: set[str] = set()
+    # Every ranked note of a pooled source is scored, not its best few: the
+    # answering page of a book may sit in a part that ranks low among its
+    # parts. A part is tokenized once and then served from `_section_cache`,
+    # so the cost is at first contact: 3.9 s for 231 parts, 6.7M characters
+    # (G2's books, a broad query, 2026-11-28), and 0.026 s for the same again.
+    for source, _score, _matched in top:
+        for path in members[source]:  # every ranked note of the source, not only its best
+            rel = _split_key(path)[0]
+            try:
+                texts[rel], parts = _sections_of(path)
+            except OSError:
+                continue
+            if not parts and path in sources:  # a plain note, a PDF, a code unit: `unseen` as on 0.13.0
+                unshowable.add(path)
+            secs.extend((rel, off, part, tf, dl, title) for off, part, tf, dl, title in parts)
     avg = (sum(s[4] for s in secs) / len(secs)) if secs else 1.0
 
     def bm25(tf: Counter, dl: int, terms: set) -> float:
@@ -1016,9 +1246,10 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     for key in order:
         path, off = key
         score, part, matched, title = scored[key]
-        if seen.get(path, 0) >= per_doc:
+        doc = sources.get(path, path)  # two parts of one book are two sections of one document
+        if seen.get(doc, 0) >= per_doc:
             continue
-        seen[path] = seen.get(path, 0) + 1
+        seen[doc] = seen.get(doc, 0) + 1
         o, window = best_window_spans(part, text_all, width, 1, weights, snap=True)[0]
         hit = {"path": path, "section": title,
                "line": texts[path].count("\n", 0, off + o) + 1,
@@ -1048,15 +1279,17 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             # the first k of the ranking plus any document a hit came from lower
             # down: enough to tell "right paper, wrong section" from "wrong
             # paper" without repaying the whole candidate list (43% of the reply
-            # at 15 entries, measured 2026-09-08)
-            "documents": [{"path": _split_key(p)[0], "score": round(sc, 2), "matched_terms": sorted(m),
-                           "coverage": round(sum(known[t] for t in m) / mass, 2),
-                           **({"line": texts[_split_key(p)[0]].count("\n", 0, _split_key(p)[1]) + 1}
-                              if _split_key(p)[1] is not None and _split_key(p)[0] in texts else {}),
-                           **({"dense": round(dense[p], 3)} if p in dense else {})}
-                          for i, (p, sc, m) in enumerate(top) if i < k or _split_key(p)[0] in versions],
-            "candidates": len(docs),
-            **_unseen(docs, hits, known, mass),
+            # at 15 entries, measured 2026-09-08). A source of one ranked note
+            # is listed as that note, as before ADR-0181; one of several under
+            # its own path, with how many of its notes ranked
+            "documents": [_listed(s, sc, m, members[s], texts, dense, known, mass)
+                          for i, (s, sc, m) in enumerate(top)
+                          if i < k or any(_split_key(p)[0] in versions for p in members[s])],
+            # notes, not sources: what matched at all, and what a call with
+            # `exclude` can still page through, parts of a shown book included
+            "candidates": sum(len(ms) for ms in members.values()),
+            **_unseen([(p, *lex.get(p, (0.0, set()))) for ms in members.values() for p in ms if p not in unshowable],
+                      hits, known, mass),
             **({"excluded": len(gone)} if exclude else {}),
             "terms_absent": absent,
             **({"terms_near": near} if (near := _terms_near(store, absent)) else {}),
@@ -1064,6 +1297,25 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             "scope": visible,
             "dense": leg,
             "index": state}
+
+
+def _listed(source: str, score: float, matched: set, members: dict[str, None], texts: dict[str, str],
+            dense: dict[str, float], known: dict[str, float], mass: float) -> dict:
+    """A `documents` row for a ranked source. A source of several notes is
+    listed with `parts`, how many of its notes ranked (ADR-0181), and its best
+    cosine, under its own path or its best-ranked note's; a source of one as
+    that note or unit."""
+    # The source's own path only when it is a file here: a named PDF may not
+    # have arrived, may be gone, or may be outside the root ("/" keys).
+    here = len(members) > 1 and not source.startswith("/") and (_root() / source).is_file()
+    key = source if here else next(iter(members))
+    rel, off = _split_key(key)
+    cosines = [dense[p] for p in members if p in dense]
+    return {"path": rel, "score": round(score, 2), "matched_terms": sorted(matched),
+            "coverage": round(sum(known[t] for t in matched) / mass, 2),
+            **({"line": texts[rel].count("\n", 0, off) + 1} if off is not None and rel in texts else {}),
+            **({"dense": round(max(cosines), 3)} if cosines else {}),
+            **({"parts": len(members)} if len(members) > 1 else {})}
 
 
 _NEAR_TERMS = 5  # absent terms looked up per search: ~7 ms each on an 87k-term vocabulary
@@ -1147,6 +1399,58 @@ def _served(rel: str) -> dict:
             "source_state": source_state}
 
 
+def _marked_page(text: str, section: str, rel: str) -> tuple[int, int | None] | None:
+    """(first line, last line or None for the end) of the page `section`
+    names (`p. 326`) by its marker in a note (ADR-0181), or None. The page
+    runs to the next marker, never to the next heading of the outline: a
+    page's own text often reads as one, and on 0.13.0 a setext heading inside
+    a page cut a read of `p. 326` to 12 characters (gate G2, 2026-11-28).
+    Exact, so `p. 3` is never `p. 32`. Lines are counted as `str.splitlines`
+    counts them, the way the read slices, not by "\\n"."""
+    m = _PAGE.fullmatch(section.strip())
+    if not m or _is_code(rel):
+        return None
+    marks = _page_marks(text)
+    at = next((i for i, (_off, n) in enumerate(marks) if n == int(m.group(1))), None)
+    if at is None:
+        return None
+    end = len(text[:marks[at + 1][0]].splitlines()) if at + 1 < len(marks) else None
+    return len(text[:marks[at][0]].splitlines()) + 1, end
+
+
+def _part_with_page(source: str, listed: str, text: str, section: str) -> str | None:
+    """The part note whose marker opens the page `section` names, when
+    `listed`, the note `source` is served from, is its list of parts
+    (`_lists_parts`); else None. A read of the file served that list and no
+    page (ADR-0181). A candidate is kept only when it names `source` and
+    marks that page. The list's links are looked for where a cut writes them
+    (the folder named as the list, then beside it) and at their own path,
+    not by a walk of the root: resolving them as a write's lint does was
+    6.6 s a read on a root of 109,304 documents (~/Documents, warm,
+    2026-11-28). Parts moved elsewhere are found by the index's map once it
+    has read them; right after a cut that map has not met them yet, which
+    is why it is not the first place looked."""
+    if not _PAGE.fullmatch(section.strip()) or not _lists_parts(listed, text):
+        return None
+    here = Path(listed).parent
+    links = dict.fromkeys(m.group(1).strip() for m in _WIKILINK.finditer(text))
+    near = list(dict.fromkeys((at / f"{t}.md").as_posix() for t in links for at in (here / Path(listed).stem, here, Path())))
+
+    def candidates():
+        yield from near
+        yield from sorted(n for n, s in _load_meta().get("sources", {}).items() if s == source and n not in near)
+
+    for cand in candidates():
+        try:
+            rel = _rel(cand)
+            part = _read(_root() / rel)
+        except (ValueError, OSError):
+            continue  # a link out of the root, or no note there: not a part to serve the page from
+        if _source_of(rel, part) == source and _marked_page(part, section, rel) is not None:
+            return rel
+    return None
+
+
 def version_of(path: str) -> str | None:
     """The `version` `silica_read` would serve for `path` now, or None when
     the read would refuse (missing, outside the root, unconverted). For a
@@ -1183,7 +1487,9 @@ def silica_read(
     hashes to what the conversion recorded: `stale` means the PDF changed
     and the `.md` did not, `unverifiable` that the sidecar records no hash or
     its original is gone. Reading the `.md` itself, the path a search hit
-    carries, reports the same `source` and `source_state`.
+    carries, reports the same `source` and `source_state`. When that `.md`
+    lists the PDF's parts, `section="p. 8"` is served from the part that
+    holds the page: cite the reply's `path` and carry its `version`.
     Either way `source` names the original, and a PDF
     with no readable text layer is `error.unconverted`. Carry
     `version` forward as `expect_version` to be refused instead of reading
@@ -1197,6 +1503,11 @@ def silica_read(
     served = _served(rel)
     if "error" in served:
         return served
+    if section.strip() and served["source"] == rel != served["path"] \
+            and (part := _part_with_page(rel, served["path"], served["text"], section)):
+        # A page of a file whose parts exist is read from the part, so the
+        # reply's path, lines and version are of the bytes served (ADR-0181)
+        return silica_read(part, start, end, section, max_chars, expect_version)
     rel, text, pages, source, source_state = (served["path"], served["text"], served["pages"],
                                               served["source"], served["source_state"])
     paged = served["paged"]
@@ -1225,6 +1536,8 @@ def silica_read(
         n = int(m.group(1))
         start = page_starts[n - 1][1]
         end = page_starts[n][1] - 2 if n < len(page_starts) else len(lines)
+    elif section.strip() and (at := _marked_page(text, section, rel)) is not None:
+        start, end = at[0], at[1] or len(lines)
     elif section.strip():
         want = section.strip().casefold()
         idx = [i for i, h in enumerate(outline) if h["title"].casefold() == want] or \
@@ -1236,6 +1549,13 @@ def silica_read(
         h = outline[idx[0]]
         start = h["line"]
         end = h.get("end_line") or next((o["line"] - 1 for o in outline[idx[0] + 1:] if o["level"] <= h["level"]), len(lines))
+        if not _is_code(rel) and (marks := _page_marks(text)):
+            # A heading inside a marked page ends with that page: by the outline
+            # alone it ran on through the pages after it (ADR-0181). A part's own
+            # title, above its first marker, is no page's and runs as it did.
+            at = parse_headings(text)[idx[0]]["pos"]
+            if marks[0][0] < at and (nxt := next((off for off, _n in marks if off > at), None)) is not None:
+                end = min(end, len(text[:nxt].splitlines()))
     start = max(1, start)
     end = len(lines) if end <= 0 else min(end, len(lines))
     out: list[str] = []
