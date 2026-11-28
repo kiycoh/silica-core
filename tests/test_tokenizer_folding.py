@@ -41,3 +41,31 @@ def test_camel_case_is_indexed_whole_and_segmented():
 def test_atoms_still_work():
     """Task 2's contract survives the rewrite."""
     assert "2026-09-08" in _tokens("released 2026-09-08")
+
+
+def _fold_before(word: str) -> str:
+    """`_fold` as it was until 2026-11-28, before ASCII skipped the NFD."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", word) if not unicodedata.combining(c))
+
+
+MIXED = ["", "references", "bm25", "x", "références", "città", "perché", "ÅNGSTRÖM", "naïve", "œuvre", "ﬁle",
+         "Ελληνικά", "ἀρχή", "שָׁלוֹם", "e\u0301", "a\u0300\u0301b", "\u0301", "Straße", "İstanbul", "ǅ", "ﬃ"]
+
+
+def test_fold_agrees_with_the_fold_before_the_ascii_shortcut():
+    assert [_fold(w) for w in MIXED] == [_fold_before(w) for w in MIXED]
+
+
+def test_fold_leaves_an_ascii_word_without_normalizing_it(monkeypatch):
+    """79 s of a 189 s profile were `_fold`, on words nearly all ASCII
+    (151 PDFs, 2026-11-28); NFD of ASCII is ASCII and holds no mark."""
+    from types import SimpleNamespace
+
+    from silica_core.kernel.recall import lexical
+    calls: list[str] = []
+    real = lexical.unicodedata
+    monkeypatch.setattr(lexical, "unicodedata", SimpleNamespace(
+        normalize=lambda form, w: calls.append(w) or real.normalize(form, w), combining=real.combining))
+    assert _fold("references") == "references" and calls == []
+    assert _fold("références") == "references" and calls == ["références"]

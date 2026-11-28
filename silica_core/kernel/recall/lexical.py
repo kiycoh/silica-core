@@ -70,8 +70,13 @@ def _fold(word: str) -> str:
     """Drop combining marks: `références` and `references` become one term.
 
     Applied symmetrically at index and query time, so folding never creates a
-    term one side can produce and the other cannot.
+    term one side can produce and the other cannot. An ASCII word is returned
+    as it is: its NFD is itself and holds no mark, so the token stream does
+    not change, and the NFD of every word was 79 s of a 189 s profile over
+    151 PDFs (ADR-0181, 2026-11-28).
     """
+    if word.isascii():
+        return word
     return "".join(c for c in unicodedata.normalize("NFD", word)
                    if not unicodedata.combining(c))
 

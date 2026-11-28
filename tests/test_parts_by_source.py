@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 
 import orjson
 import pytest
@@ -146,6 +147,15 @@ def test_the_index_records_the_file_a_note_is_a_part_of(book, tmp_path):
     book.build_index()
     assert book._load_meta()["sources"] == {k: v for k, v in book_sources(tmp_path).items()
                                             if k not in ("book/book-2.md", "book/book-3.md")}
+
+
+def _as_left_by_an_old_process(root, tmp_path) -> None:
+    """What a process of 0.13.0, or of this branch before it kept sections on
+    disk (ADR-0181), leaves of the sections it read: none in memory once it
+    ends, none on disk ever. Kept, entries made under the old rules a test
+    patches in would be served after it, at the same mtime."""
+    root._section_cache.clear()
+    shutil.rmtree(tmp_path / ".idx" / "sections", ignore_errors=True)
 
 
 def _as_built_by_0_13(tmp_path) -> None:
@@ -580,7 +590,7 @@ def test_r7_vectors_at_offsets_from_before_the_markers_are_embedded_again(root, 
     with monkeypatch.context() as old:  # 0.13.0: no marker opens a section, and the store reads them as words
         old.setattr(root, "_page_marks", lambda text: [])
         root.build_index(embed=True)
-        root._section_cache.clear()
+        _as_left_by_an_old_process(root, tmp_path)
     _as_built_by_0_13(tmp_path)
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 2, "p.md, by its two pages"
     hit = root.search("council tuesday")["hits"][0]
@@ -695,7 +705,7 @@ def test_an_index_built_before_stops_returning_the_list_at_the_first_search(root
         old.setattr(root, "_lists_parts", lambda rel, text: False)
         assert "error" not in root.build_index(embed=True)
         assert "lib/annals.md" in {h["path"] for h in root.search("harbour lanterns")["hits"]}, "the defect, as built"
-        root._section_cache.clear()
+        _as_left_by_an_old_process(root, tmp_path)
     if origin == "0.13.0":
         _as_built_by_0_13(tmp_path)
     for q in ANNALS_QUERIES:
@@ -822,8 +832,6 @@ def test_an_index_of_0_13_searched_here_replies_as_a_fresh_build(root, tmp_path,
     count of documents included, is the one a build by this code gives. Kept,
     they put the book third in `documents` where a fresh build has it fifth.
     The incremental embed is the one a start's warm-up runs, as in r7."""
-    import shutil
-
     from silica_core import embeddings
     write_annals(tmp_path)
     _fake_vectors(monkeypatch, ("harbour", "lanterns", "ledgers"))
@@ -831,7 +839,7 @@ def test_an_index_of_0_13_searched_here_replies_as_a_fresh_build(root, tmp_path,
         old.setattr(root, "_page_marks", lambda text: [])
         old.setattr(root, "_lists_parts", lambda rel, text: False)
         assert "error" not in root.build_index(embed=True)
-        root._section_cache.clear()
+        _as_left_by_an_old_process(root, tmp_path)
     _as_built_by_0_13(tmp_path)
     assert "lib/annals.md" in orjson.loads((tmp_path / ".idx" / "embed.json").read_bytes())["docs"], "as 0.13.0 left it"
     assert "error" not in root.build_index(embed=True)

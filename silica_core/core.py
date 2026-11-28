@@ -11,8 +11,10 @@ import hashlib
 import math
 import os
 import re
+import shutil
 import threading
 import time
+import zlib
 from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -629,6 +631,12 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         if rebuild:  # a unit key of a rebuilt file would otherwise outlive the offset it names
             for p in store.paths():
                 store.remove(p)
+            # The kept sections go too: a rebuild is how a grammar upgrade's code
+            # units, which no key names (`_SECTION_RULES`), are cut again. Errors
+            # ignored: another process may be writing an entry into the folder
+            # meanwhile, and one left over is keyed by its text, so it is either
+            # served correctly or overwritten.
+            shutil.rmtree(_paths.index_dir() / "sections", ignore_errors=True)
         stamps: dict[str, float] = meta["stamps"]
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
@@ -723,6 +731,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             skipped.pop(gone, None)
             units.pop(gone, None)
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
+            _sections_file(gone).unlink(missing_ok=True)  # nor a deleted document its sections
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:
             store.remove(gone)
         # also what a 0.13.0 process sharing the folder unstamped without knowing these maps
@@ -908,24 +917,46 @@ def _iso(ts: float) -> str:
 # of notes a search, and the cache it replaces kept 64 files and was cleared
 # whole past them: 600 parts re-tokenized at each search, 8.7 s against 0.074
 # s on 0.13.0 (2026-11-28). Text, not files, because what a note costs is its
-# size. Sized to hold a pool twice: 15 books of a library in parts are ~330
-# parts and ~12M characters (151 books, 3,305 parts, median 33,738). Full of
-# real part text it is 867 notes and 227 MB of RSS, ~9.5 bytes a character,
-# the token counters most of it (G2's parts, 2026-11-28). An LRU over a pool
-# larger than this misses on every note, as the 64-file cap did.
+# size. Full of real part text it is 867 notes and 227 MB of RSS, ~9.5 bytes a
+# character, the token counters most of it (G2's parts, 2026-11-28), so the
+# bound is what keeps a server's memory flat. It does not hold every pool: the
+# 15 PDFs of one pool on the 151-book library were 20.6M to 22.0M characters
+# (2026-11-28), and over such pools it misses on every document. A miss then
+# reads the document's entry on disk (`_sections_file`) instead of
+# tokenizing it again: on that library 1.9 s a book to cut and tokenize
+# (35 books), 0.036 s to load (70 loads), and a search in a fresh process
+# after its first went from 29 to 80 s to 0.9 to 1.8 s (ADR-0181, 2026-11-28).
 _SECTION_CACHE_CHARS = 24_000_000
 _section_cache: OrderedDict[tuple[str, float], tuple[str, list[tuple[int, str, Counter, int, str]]]] = OrderedDict()
 # The warm-up thread embeds through `_sections_of` while a search reads it,
 # and an OrderedDict is not safe to iterate while another thread evicts.
 _SECTION_LOCK = threading.Lock()
+# The rules `_cut` applies, which an entry on disk holds the result of: `_split`
+# and the page marker (`_MARK`, `_page_marks`), the frontmatter and list rules
+# of a part (`_source_of`, `_lists_parts`), the page map of a PDF, `_code_units`
+# and the drop of a part's section under 3 tokens. Bump it with any change to
+# them or to the layout of an entry (`_store_sections`), or an entry made the
+# old way is served under the new rules (ADR-0181). A code unit also follows
+# the tree-sitter grammar installed, which nothing here names, as the index's
+# own unit keys (`units` in the stamps) do not either: `silica-core index
+# --rebuild` drops both.
+_SECTION_RULES = 1
+
+
+def _sections_file(rel: str) -> Path:
+    """Where `rel`'s sections and their term counts are kept: one file a
+    document, named by its path, so a new version overwrites the old one."""
+    return _paths.index_dir() / "sections" / f"{hashlib.sha1(rel.encode('utf-8', 'surrogateescape')).hexdigest()}.json.gz"
 
 
 def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]]]:
-    """Text and (offset, section, term counts, length, title) per section — a
-    heading section in a note, a page in a PDF, a symbol in a source file —
-    cached by mtime so a second query over the same top documents does not
-    retokenize (nor re-extract). For a unit key (`path#offset`) the one unit,
-    with the whole file's text, so a line is counted from the file's start."""
+    """Text and (offset, section, term counts, length, title) per section: a
+    heading section in a note, a page in a PDF, a symbol in a source file.
+    Cached by mtime in memory, and on disk by the document's version
+    (`_sections_file`), so a document is tokenized once per version and not
+    once per process or per query (ADR-0181): on 151 PDFs that was 183.7 s of
+    189 s over 4 searches (2026-11-28). For a unit key (`path#offset`) the one
+    unit, with the whole file's text, so a line is counted from the file's start."""
     rel, unit = _split_key(key)
     full = _root() / rel
     stamp = (rel, full.stat().st_mtime)
@@ -934,60 +965,21 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
         if entry is not None:
             _section_cache.move_to_end(stamp)
     if entry is None:
-        part_of = False
+        pages: list[dict] = []
         if full.suffix.lower() == ".pdf":
             text, pages, _reason = _pdf_text(rel, full)
-            bounds = [p["offset"] for p in pages] + [len(text)]
-            parts = [(p["offset"], text[p["offset"]:bounds[i + 1]], f"p. {p['page']}")
-                     for i, p in enumerate(pages)]
-        elif _is_code(rel):
-            text = _read(full)
-            parts = _code_units(rel, text)
+            kind = "pdf"
         else:
-            text = _read(full)
-            # A note cut from or converted from a file (ADR-0181) has no passage
-            # in its frontmatter (the title, the file's name): counted by source,
-            # that preamble and a bare `# Title` won a book's two hits over the
-            # page that answers (review of 2026-11-28). A plain note keeps both.
-            from silica_core.kernel.write.frontmatter import split
-
-            part_of = _source_of(rel, text) != rel
-            fm_end = len(text) - len(split(text)[2]) if part_of else 0
-            parts, page = [], None
-            # A list of parts is no section, so never a hit and never embedded:
-            # read from the note, not the index, so an index built before needs
-            # no backfill for it (ADR-0181)
-            for off, part in [] if part_of and _lists_parts(rel, text) else _split(text):
-                title = part.splitlines()[0].lstrip("#").strip() if part.startswith("#") else ""
-                if mark := _MARK.match(part):
-                    # titled as a PDF's page is (ADR-0181), and the marker line
-                    # left out of what is counted, embedded and windowed
-                    page = int(mark.group(1))
-                    title, off, part = f"p. {page}", off + mark.end(), part[mark.end():]
-                elif page is not None:
-                    # A heading inside a page still cuts it, but the half after
-                    # it is that page too: titled by its heading, reading the hit
-                    # ran on to the next heading, through the pages that follow.
-                    title = f"p. {page}"
-                if off < fm_end:
-                    off, part = fm_end, part[fm_end - off:]
-                if part.strip():
-                    parts.append((off, part, title))
-        secs = []
-        # The tf is the body's. A code unit's title — the qualified symbol —
-        # is a field the document stage reads (the index upserts it as the
-        # unit's name) and this stage does not. Weighting it was measured on
-        # 2026-09-11 over the 32 offline code questions and REFUTED: extra
-        # title mass here (weights 1, 2, 3, 5, 8), at the document stage
-        # (weight 3, rebuilt) and at both, lexical and hybrid, left every
-        # paired interval across zero, and the section-stage arms traded file
-        # recall for symbol precision without either clearing it.
-        # docs/baseline/2026-09-11-title-boost.md.
-        for off, part, title in parts:
-            tf = Counter(_tokens(part))
-            if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
-                continue
-            secs.append((off, part, tf, sum(tf.values()), title))
+            text, kind = _read(full), "code" if _is_code(rel) else "note"
+        # The mtime alone does not pin the text: a PDF's text is its extraction,
+        # which another reader sharing the folder rewrites under the same mtime
+        # (silica-agent's engine does), and a note can be written back with its
+        # old mtime. Hence the text's own length and hash.
+        stored_key = [rel, stamp[1], TOKENIZER_VERSION, _SECTION_RULES, kind, len(text), _version(text)]
+        secs = _stored_sections(rel, stored_key, text)
+        if secs is None:
+            secs = _cut(rel, kind, text, pages)
+            _store_sections(rel, stored_key, text, secs)
         entry = (text, secs)
         with _SECTION_LOCK:
             _section_cache[stamp] = entry
@@ -996,6 +988,106 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
                 held -= len(_section_cache.popitem(last=False)[1][0])
     text, secs = entry
     return text, (secs if unit is None else [s for s in secs if s[0] == unit])
+
+
+def _cut(rel: str, kind: str, text: str, pages: list[dict]) -> list[tuple[int, str, Counter, int, str]]:
+    """`_sections_of`'s sections of `text`, computed: what `_SECTION_RULES`
+    versions."""
+    part_of = False
+    if kind == "pdf":
+        bounds = [p["offset"] for p in pages] + [len(text)]
+        parts = [(p["offset"], text[p["offset"]:bounds[i + 1]], f"p. {p['page']}")
+                 for i, p in enumerate(pages)]
+    elif kind == "code":
+        parts = _code_units(rel, text)
+    else:
+        # A note cut from or converted from a file (ADR-0181) has no passage
+        # in its frontmatter (the title, the file's name): counted by source,
+        # that preamble and a bare `# Title` won a book's two hits over the
+        # page that answers (review of 2026-11-28). A plain note keeps both.
+        from silica_core.kernel.write.frontmatter import split
+
+        part_of = _source_of(rel, text) != rel
+        fm_end = len(text) - len(split(text)[2]) if part_of else 0
+        parts, page = [], None
+        # A list of parts is no section, so never a hit and never embedded:
+        # read from the note, not the index, so an index built before needs
+        # no backfill for it (ADR-0181)
+        for off, part in [] if part_of and _lists_parts(rel, text) else _split(text):
+            title = part.splitlines()[0].lstrip("#").strip() if part.startswith("#") else ""
+            if mark := _MARK.match(part):
+                # titled as a PDF's page is (ADR-0181), and the marker line
+                # left out of what is counted, embedded and windowed
+                page = int(mark.group(1))
+                title, off, part = f"p. {page}", off + mark.end(), part[mark.end():]
+            elif page is not None:
+                # A heading inside a page still cuts it, but the half after
+                # it is that page too: titled by its heading, reading the hit
+                # ran on to the next heading, through the pages that follow.
+                title = f"p. {page}"
+            if off < fm_end:
+                off, part = fm_end, part[fm_end - off:]
+            if part.strip():
+                parts.append((off, part, title))
+    secs = []
+    # The tf is the body's. A code unit's title (the qualified symbol) is a
+    # field the document stage reads (the index upserts it as the unit's
+    # name) and this stage does not. Weighting it was measured on
+    # 2026-09-11 over the 32 offline code questions and REFUTED: extra
+    # title mass here (weights 1, 2, 3, 5, 8), at the document stage
+    # (weight 3, rebuilt) and at both, lexical and hybrid, left every
+    # paired interval across zero, and the section-stage arms traded file
+    # recall for symbol precision without either clearing it.
+    # docs/baseline/2026-09-11-title-boost.md.
+    for off, part, title in parts:
+        tf = Counter(_tokens(part))
+        if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
+            continue
+        secs.append((off, part, tf, sum(tf.values()), title))
+    return secs
+
+
+def _stored_sections(rel: str, key: list, text: str) -> list[tuple[int, str, Counter, int, str]] | None:
+    """The sections kept for `rel` when the entry was made from this very
+    text under these rules, else None. Each part is the slice of `text` the
+    entry names, which `_store_sections` checked before it wrote."""
+    try:
+        data = orjson.loads(zlib.decompress(_sections_file(rel).read_bytes(), wbits=31))
+        if data["key"] != key:
+            return None
+        secs = []
+        for off, length, title, terms in data["secs"]:
+            if type(terms) is not dict:  # a Counter of a list would count its items and serve that
+                return None
+            tf = Counter(terms)
+            secs.append((off, text[off:off + length], tf, sum(tf.values()), title))
+        return secs
+    except Exception:
+        # No entry yet, or one this code cannot read: torn by a crash, synced
+        # half, written by another version, or not a gzip of the JSON above
+        # at all (a decode, zlib, key, type or unpack error). The entry is a
+        # cache of `_cut`, so computing again and overwriting it is correct.
+        return None
+
+
+def _store_sections(rel: str, key: list, text: str, secs: list[tuple[int, str, Counter, int, str]]) -> None:
+    """Keep `secs` for `rel` beside the index, written whole or not at all:
+    the plugin's server and the app can search one index folder at once."""
+    if not all(text.startswith(part, off) for off, part, *_rest in secs):
+        return  # a load rebuilds each part as its slice of the text: a rule that ever makes another part is not kept
+    try:
+        # gzip at level 1: 2.8 MB for the largest book of the library (1,198
+        # pages, 7.8M characters) where level 6 is 2.4 MB at five times the
+        # time to write, 0.10 s against 0.54 s (2026-11-28)
+        raw = orjson.dumps({"key": key, "secs": [[off, len(part), title, tf] for off, part, tf, _dl, title in secs]})
+        _paths.atomic_write_bytes(_sections_file(rel), zlib.compress(raw, 1, wbits=31))
+    except (OSError, TypeError):
+        # A folder that cannot hold it (read-only, full, removed by a rebuild
+        # in another process) or a string JSON cannot encode (a path with
+        # undecodable bytes): the search goes on with the sections in hand,
+        # computed again next process. Raised, an OSError would read as the
+        # document gone to `_search` and `_embed_units`, which drop it.
+        pass
 
 
 @tool(cls="atomic")
@@ -1198,9 +1290,10 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     unshowable: set[str] = set()
     # Every ranked note of a pooled source is scored, not its best few: the
     # answering page of a book may sit in a part that ranks low among its
-    # parts. A part is tokenized once and then served from `_section_cache`,
-    # so the cost is at first contact: 3.9 s for 231 parts, 6.7M characters
-    # (G2's books, a broad query, 2026-11-28), and 0.026 s for the same again.
+    # parts. A part is tokenized once per version and then served from
+    # `_section_cache` or its entry on disk (`_sections_of`), so the cost is at
+    # first contact: 3.9 s for 231 parts, 6.7M characters (G2's books, a broad
+    # query, 2026-11-28), and 0.026 s for the same again in memory.
     for source, _score, _matched in top:
         for path in members[source]:  # every ranked note of the source, not only its best
             rel = _split_key(path)[0]
