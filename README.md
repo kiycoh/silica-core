@@ -339,7 +339,11 @@ The plugin leaves two things behind:
 - the indexes in `~/.silica/index/`, one folder each.
 
 Delete them by hand. An index deleted while the plugin is still installed is
-rebuilt the next time its folder is searched.
+rebuilt the next time its folder is searched. `silica-core index --prune`
+lists the index folders whose folder is gone and deletes nothing;
+`--prune --yes` removes exactly what it lists. The index of a folder on a disk
+that is not mounted stays, and so does one that does not say which folder it
+is for.
 
 ## Notes
 

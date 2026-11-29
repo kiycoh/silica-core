@@ -365,6 +365,36 @@ def index_lock(path: Path, blocking: bool = True) -> Iterator[bool]:
                 os.close(fd)
 
 
+def locks_held(index: Path) -> bool | None:
+    """Whether a process holds any lock `index_lock` (or silica-agent's copy
+    of it, same `locks/` folder) has taken in this index folder; None without
+    fcntl, where nothing is locked to tell by. Probes only the lock files
+    already there: `index_lock` itself would create `locks/` and the file,
+    a write into a folder a listing must leave as it found it."""
+    if fcntl is None:
+        return None
+    try:
+        names = os.listdir(index / "locks")
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # nothing was ever locked here, so nothing holds a lock now
+    except OSError:
+        return True  # a locks/ folder that cannot be listed cannot say it is free
+    for name in names:
+        if not name.endswith(".lock"):
+            continue
+        try:
+            fd = os.open(str(index / "locks" / name), os.O_RDONLY)
+        except OSError:  # gone since the listing: released with it
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:  # held, or a filesystem that cannot say (ENOLCK): not free either way
+            return True
+        finally:
+            os.close(fd)  # closing drops the probe's own shared lock
+    return False
+
+
 class DiskSynced:
     """Keeps a process-singleton index store honest against other processes.
 

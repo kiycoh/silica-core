@@ -34,6 +34,54 @@ def _emit(result: dict) -> int:
     return 1 if isinstance(result, dict) and "error" in result else 0
 
 
+def _size(n: int | None) -> str:
+    if n is None:
+        return "size unknown"
+    for unit, scale in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= scale:
+            return f"{n / scale:.2f} {unit}"
+    return f"{n} B"
+
+
+def _print_prune(plan: dict, removing: bool) -> None:
+    """`index --prune` for a person: every folder it removes one a line,
+    the folders it leaves as counts and why, then what it frees."""
+    def total(rows: list[dict]) -> str:
+        unknown = sum(r["bytes"] is None for r in rows)
+        return _size(sum(r["bytes"] or 0 for r in rows)) + (f", {unknown} of unknown size" if unknown else "")
+
+    def line(r: dict) -> str:
+        days = "age unknown" if r["days"] is None else f"{r['days']:.1f} days"
+        return f"{r['name']}  {r['root'] or '(no marker)'}  {_size(r['bytes'])}  {days}"
+
+    def rows(title: str, key: str, why: str) -> None:
+        print(f"  {title}: {len(plan[key])} folders ({total(plan[key])}), {why}")
+
+    by_root = sorted(plan["remove"], key=lambda r: r["root"] or "")
+    print(f"index home: {plan['home']}")
+    print(f"kept: {len(plan['kept'])} folders whose root is there ({total(plan['kept'])})")
+    print(f"{'removing' if removing else 'would remove'}: {len(by_root)} folders ({total(by_root)})")
+    for r in by_root:
+        print(f"  {line(r)}")
+    print("left alone:")
+    rows("unreachable", "unreachable", "the root may be on a disk that is away: the nearest thing there "
+         "is a mount base, an empty folder or a dangling link")
+    for r in sorted(plan["unreachable"], key=lambda r: r["root"]):
+        print(f"    {line(r)}")
+    rows("unmarked", "unmarked", "no marker names this folder's own root: they gain one the next time "
+         "their root is built")
+    rows("busy", "busy", "a process holds a lock in it")
+    rows("this root", "this_root", "the folder of the root this runs in")
+    print(f"  not an index folder: {plan['other']} entries, untouched")
+    if not removing:
+        print(f"would free: {total(by_root)}")
+        print("nothing was removed: --yes removes the folders listed under 'would remove'")
+        return
+    print(f"removed: {len(plan['removed'])} folders, freed {total(plan['removed'])}")
+    for r in plan["failed"]:
+        print(f"could not remove: {r['name']}  {r['root'] or '(no marker)'}  {r['error']}")
+
+
 def _parser() -> argparse.ArgumentParser:
     from silica_core._version import __version__
 
@@ -89,6 +137,10 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--embed", action="store_true", help="also embed the sections (embeddings extension)")
     s.add_argument("--allow-remote", action="store_true",
                    help="let the sections leave this machine for the endpoint's host, once and remembered")
+    s.add_argument("--prune", action="store_true",
+                   help="list the index folders whose root folder is gone; builds nothing, deletes nothing")
+    s.add_argument("--yes", action="store_true", help="with --prune: remove the folders the listing shows")
+    s.add_argument("--json", action="store_true", help="with --prune: the listing as JSON")
 
     sub.add_parser("repl", help="the optional agent loop over the same tools (needs SILICA_MODEL)")
 
@@ -157,7 +209,18 @@ def main(argv: list[str] | None = None) -> int:
         fm = json.loads(a.frontmatter) if a.frontmatter else None
         return _emit(core.write_note(a.path, body, frontmatter=fm, expect_version=a.expect_version,
                                      create_only=a.create_only))
+    if a.cmd == "index" and a.prune:
+        if a.rebuild or a.embed or a.allow_remote:
+            p.error("--prune goes alone: it removes index folders and builds none")
+        plan = core.prune_index(remove=a.yes)
+        if a.json:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        else:
+            _print_prune(plan, a.yes)
+        return 1 if plan["failed"] else 0
     if a.cmd == "index":
+        if a.yes or a.json:
+            p.error("--yes and --json go with --prune")
         return _emit(core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote))
     if a.cmd == "repl":
         from silica_core.repl import main as repl_main
