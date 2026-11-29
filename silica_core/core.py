@@ -12,6 +12,8 @@ import math
 import os
 import re
 import shutil
+import stat
+import tempfile
 import threading
 import time
 import zlib
@@ -587,8 +589,10 @@ def _flush(store, meta: dict, failed: dict) -> None:
     _paths.atomic_write_bytes(_paths.index_dir() / "failures.json", orjson.dumps(failed))
     # The dir's name is a one-way digest of the root, so without this nothing
     # can tell which folder an index describes or that the folder is gone:
-    # 343 of 549 dirs under ~/.silica/index on 2026-10-27. Not `vault.json`:
-    # silica-agent routes to every vault whose dir carries that one.
+    # 343 of 549 dirs under ~/.silica/index on 2026-10-27. Its reader is
+    # `prune_index` (`silica-core index --prune`), which removes the dirs
+    # whose root is gone. Not `vault.json`: silica-agent routes to every
+    # vault whose dir carries that one.
     marker = _paths.index_dir() / "root.json"
     if not marker.is_file():
         _paths.atomic_write_bytes(marker, orjson.dumps({"path": str(_root())}))
@@ -612,6 +616,165 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
             state = index_state(live=live)
             return {"docs": state["docs"], "changed": 0, "failed": {}, "index": state, "busy": True}
         return _build_index(rebuild, embed, live, allow_remote, progress)
+
+
+# A root's index folder is named by `paths.vault_digest`; anything else in the
+# index home (the legacy global index's loose files, `locks/`, `extract/`) is
+# no one root's and never a candidate for `prune_index`.
+_DIGEST_NAME = re.compile(r"[0-9a-f]{12}")
+# The temp directories a removed folder never comes back under. A module
+# global so a test can stand in its own: every pytest tmp_path is under /tmp.
+_TEMP_ROOTS = (tempfile.gettempdir(), "/tmp")
+# Where disks are mounted, and the bases whose direct children are a
+# person's folder of mounts (udisks: /run/media/<user>/<disk>). Globals for
+# the same reason as the temp roots.
+_MOUNT_BASES = ("/media", "/mnt", "/Volumes", "/run/media")
+_USER_MOUNT_BASES = ("/run/media", "/media")
+_BUSY_S = 3600.0  # without fcntl, a folder written this recently may be a build's
+
+
+def _marker_root(index: Path) -> str | None:
+    """The root an index folder's marker names: `root.json`, else
+    silica-agent's `vault.json`, both `{"path": ...}`. None (unmarked) when
+    neither is there, or the one found is unreadable, names no absolute path
+    (a relative one would be judged against the cwd of the run), or names a
+    root whose digest is not this folder's name: that marker was copied or
+    moved here with its folder, and what it names is not what this folder
+    indexes (3 of 247 marked folders on 2026-11-29)."""
+    for name in ("root.json", "vault.json"):
+        try:
+            data = orjson.loads((index / name).read_bytes())
+        except FileNotFoundError:  # this marker is not written here: the next one may be
+            continue
+        except (OSError, orjson.JSONDecodeError):
+            return None
+        path = data.get("path") if isinstance(data, dict) else None
+        ok = isinstance(path, str) and os.path.isabs(path) and _paths.vault_digest(path) == index.name
+        return path if ok else None
+    return None
+
+
+def _root_state(root: str) -> str:
+    """`kept`, `remove` or `unreachable`, for a folder whose marker names `root`.
+
+    Gone only when nothing is there by that name, not even a link (a dangling
+    one is a vault reached through a link whose target is away), and its
+    nearest existing ancestor is a directory that is neither a mount base nor
+    empty: a disk that is not mounted leaves its root missing under exactly
+    those (`/run/media/<user>` once udisks removes the mount point, an empty
+    static mount point otherwise), and its folder holds an hour of vectors and
+    the agent's learning state. Under a temp directory a missing root is gone
+    whatever its ancestors: temp never gives a removed folder back (117 of the
+    147 gone roots on 2026-11-29 were pytest's or a Claude session's). The rule
+    before this one (gone when the parent is there) kept 20 folders, 73 MiB on
+    2026-11-29, all trees deleted from the internal disk, and protected
+    nothing, while it read a vault that IS a mount point as gone whenever its
+    disk was away. A stat that fails other than "no such file" (EACCES, EIO,
+    a stale NFS handle) is something there not answering: unreachable."""
+    try:
+        if stat.S_ISDIR(os.stat(root).st_mode):
+            return "kept"
+    except (FileNotFoundError, NotADirectoryError):
+        pass  # nothing to follow to: the link, the temp dir and the ancestors say the rest
+    except OSError:
+        return "unreachable"
+    p = Path(root)
+    if os.path.lexists(p):  # a dangling link, or a file where the folder was: something is there
+        return "unreachable"
+    temps = {Path(t) for t in _TEMP_ROOTS} | {Path(os.path.realpath(t)) for t in _TEMP_ROOTS}
+    if any(t in p.parents for t in temps):
+        return "remove"
+    near = next(a for a in p.parents if os.path.lexists(a))  # "/" always does
+    if near in {Path(b) for b in _MOUNT_BASES} or near.parent in {Path(b) for b in _USER_MOUNT_BASES}:
+        return "unreachable"
+    try:
+        with os.scandir(near) as it:
+            empty = next(it, None) is None
+    except OSError:  # a dangling link on the way, or no right to list it: nothing says it is no mount point
+        return "unreachable"
+    return "unreachable" if empty else "remove"
+
+
+def _bytes_and_written(index: Path) -> tuple[int | None, float | None]:
+    """The bytes of the files under an index folder and the newest mtime of
+    it and of anything in it, from one walk that follows no link; both None
+    when part of it cannot be read, so an unreadable folder is never judged
+    old enough to remove. Deep, not the top level alone: the size needs the
+    walk anyway, and a file rewritten in place under `sections/` moves no
+    mtime at the folder's top."""
+    def fail(e: OSError) -> None:
+        raise e
+    total = 0
+    try:
+        newest = os.lstat(index).st_mtime
+        for top, dirs, files in os.walk(index, onerror=fail):
+            for n in dirs + files:
+                st = os.lstat(os.path.join(top, n))
+                newest = max(newest, st.st_mtime)
+                total += 0 if stat.S_ISDIR(st.st_mode) else st.st_size
+    except OSError:  # unreadable or vanishing under the walk: unknown is the honest answer, not a crash
+        return None, None
+    return total, newest
+
+
+def prune_index(remove: bool = False) -> dict:
+    """The index folders whose root is gone, and with `remove` those removed:
+    what `silica-core index --prune` lists and `--yes` deletes, from one plan
+    so the deletion is exactly the listing. Nothing calls this unasked.
+
+    Each direct child folder of the index home named like a digest is one
+    row {name, root, bytes, days} in one bucket: `kept` (its root is there),
+    `remove`, `unreachable` (see `_root_state`), `unmarked` (no marker names
+    its root, see `_marker_root`: always left), `busy` (a process holds a
+    lock in it), `this_root` (the folder of the root this runs in; its root
+    is there, so this guards only a rule gone wrong).
+    `other` counts what else the home holds, untouched; a link is never
+    followed out of it. With `remove`, `removed` and `failed` (rows with an
+    `error`) say what went: a folder that will not go is a row, not the end."""
+    home = _paths.index_dir_for("")
+    own = _paths.index_dir()
+    now = time.time()
+    plan: dict[str, Any] = {"home": str(home), "kept": [], "remove": [], "unreachable": [], "unmarked": [],
+                            "busy": [], "this_root": [], "other": 0, "removed": [], "failed": []}
+    try:
+        entries = sorted(os.scandir(home), key=lambda e: e.name)
+    except FileNotFoundError:  # no index was ever built on this machine: nothing to list
+        entries = []
+    for e in entries:
+        if not (_DIGEST_NAME.fullmatch(e.name) and e.is_dir(follow_symlinks=False)):
+            plan["other"] += 1
+            continue
+        index = Path(e.path)
+        root = _marker_root(index)
+        size, written = _bytes_and_written(index)
+        age = None if written is None else now - written
+        # An unmarked folder is never removed, however old: it gains its marker
+        # the next time its root is built, and age says nothing about an orphan.
+        # On 2026-11-29, 28 of the 380 unmarked folders unwritten for 30 days
+        # (1.04 GiB, a lower bound from a scan 4 levels deep) were the indexes
+        # of folders still there, built before the marker existed, among them a
+        # study vault with 81 MB of vectors: the `--unmarked-days N` first
+        # drafted for this command would have deleted them.
+        bucket = "unmarked" if root is None else _root_state(root)
+        if bucket == "remove" and index == own:
+            bucket = "this_root"
+        elif bucket == "remove":
+            held = _paths.locks_held(index)
+            # Without fcntl nothing is locked to tell a build by: an hour unwritten stands in.
+            if held or (held is None and (age is None or age < _BUSY_S)):
+                bucket = "busy"
+        plan[bucket].append({"name": e.name, "root": root, "bytes": size,
+                             "days": None if age is None else round(age / 86400, 1)})
+    for row in plan["remove"] if remove else ():
+        try:
+            if _paths.locks_held(home / row["name"]):
+                raise OSError("a lock was taken in it after the listing")
+            shutil.rmtree(home / row["name"])
+        except OSError as exc:  # one folder that will not go is a row of the report, not the end of the run
+            plan["failed"].append({**row, "error": str(exc)})
+        else:
+            plan["removed"].append(row)
+    return plan
 
 
 def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, float] | None = None,
