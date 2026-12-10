@@ -68,6 +68,14 @@ def test_read_by_section_and_version(root):
     assert root.read("docs/lsm.md", section="9 nothing")["error"]["code"] == "not_found"
 
 
+
+def test_frontmatter_is_not_a_heading_of_the_outline(root, tmp_path):
+    # Its closing `---` is a setext underline to CommonMark: every note with
+    # properties opened its outline with them as an H2 (2026-10-20).
+    (tmp_path / "docs" / "props.md").write_text("---\ntitle: X\ntags: [a]\n---\n# Heading\n\nbody\n",
+                                                encoding="utf-8")
+    assert root.read("docs/props.md")["outline"] == [{"level": 1, "title": "Heading", "line": 5}]
+
 def test_pdf_is_indexed_by_page_from_its_text_layer(root, tmp_path):
     from tests.doc_factory import pdf_bytes
 
