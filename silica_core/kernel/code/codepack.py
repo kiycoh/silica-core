@@ -13,13 +13,6 @@ codegraph._serialize.
 
 The asymmetry that makes the pack worth its budget: verbatim only what you are
 about to rewrite, signatures for everything around it (D5).
-
-# ponytail: kill by 2026-10-28 if unused. That date passed, and the marker
-# cannot fire here: the exposure and the usage log it cites
-# (constraints._CHAT_EXCLUDED, codedocs_tool._stamp_code_pack_use) are the
-# agent's, not this package's. In silica-core the tool is one of the five in
-# core.FUNCTIONS and nothing counts its calls, so disuse has no data. The
-# owner rules on keep or kill; raised 2026-11-19, decide by 2026-12-15.
 """
 from __future__ import annotations
 
