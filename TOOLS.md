@@ -403,16 +403,34 @@ available in this install) and `selector` (the symbol served when
 Static AST only: no runtime analysis, no test selection, no documentation
 generation.
 
-`sections` picks among `hierarchy`, `callers`, `neighborhood`, `external`
-and `importers`; the target is always served, and the budget drops sections
-from the end of that order. `callers` exists only for a symbol target: the
-call sites of that symbol the graph resolved, one `path:line in caller` per
-edge. Static and import-scoped, which is a ceiling to keep in view: a call
-through an instance, an alias the graph could not bind, or a dynamic
-dispatch is not an edge, so an empty list is not "unused": with no edge the
-section says `none resolved` and why, and `sections.callers` is `[]`.
-Measured on this repository, 1,294 of 1,303 edges carry a caller and every
-edge a line.
+`sections` picks among `hierarchy`, `callers`, `references`,
+`neighborhood`, `external` and `importers`; the target is always served,
+and the budget drops sections from the end of that order. `callers` and
+`references` exist only for a symbol target. `callers` is the call sites of
+that symbol the graph resolved, one `path:line in caller` per edge, a call
+through a re-export facade (`index.ts`, `__init__.py`) included.
+`references`, TS/JS only, is every other use in the files whose imports bind
+the symbol, one `path: line in symbol, ...` entry per file: a constant read,
+a function handed over as a callback, a type, a second call in the same
+caller. A Python or Java symbol has none, which is not "unused".
+
+TypeScript imports resolve through the nearest tsconfig.json or
+jsconfig.json (`paths`, `baseUrl`, relative `extends`, `references`), a
+`./x.js` specifier names the `x.ts` it compiles from, a literal `import()`
+binds the names it destructures, and `<Component />` is a call of its
+component. Measured 2026-11-19 against TypeScript's own findReferences on
+four repositories, one held out of the tuning, callers and references
+together found 99.3 to 99.9% of the use lines of every top-level function,
+constant, class and type a module exports, at 99.6% precision or better
+(scripts/bench_ts_refs.py). Static and import-scoped all the
+same, which is a ceiling to keep in view. Not resolved, among others: a call
+through an instance or a receiver, CommonJS `require()`, a computed
+`import()`, an inline `import("x").T` type, a default import under another
+name, an `export { a as b }` rename, a name bound to two modules in one file
+and a local that shadows an import. An empty list is not "unused": with no
+edge the callers section says `none resolved` and why, and
+`sections.callers` is `[]`. Measured 2026-11-19 on this repository, 1,812 of 1,862 edges carry
+a caller and every edge a line.
 
 ## 5. `silica_write_note` — explicit, atomic, guarded
 

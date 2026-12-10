@@ -21,6 +21,7 @@ related_notes/RRF/autolink and every automatic decision (coverage ordering,
 from __future__ import annotations
 
 import posixpath
+import re
 from dataclasses import dataclass, field as _field
 from pathlib import Path
 from collections.abc import Set as AbstractSet
@@ -33,7 +34,6 @@ from silica_core.kernel.recall import paths as _paths
 
 _TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 _TS_ALIAS_PREFIXES = ("@/", "~/")
-# ponytail: no tsconfig.paths parsing in v1; add it if a real TS repo makes unresolved noisy
 
 
 def is_first_party(module: str, root: Path) -> bool:
@@ -74,15 +74,162 @@ def _resolve_python(module: str, importer: str, files: AbstractSet[str]) -> str 
     return None
 
 
+def _ts_file(base: str, files: AbstractSet[str]) -> str | None:
+    """The file a resolved specifier names, in tsc's order: as written, with
+    each extension, as a folder's index. A `.js` comes after the `.ts` it
+    compiles from, because a NodeNext or Bundler import spells the output:
+    measured 2026-11-19, 457 of one ESM repo's imports stayed unresolved
+    without that rule."""
+    stem, ext = posixpath.splitext(base)
+    candidates = [stem + ".ts", stem + ".tsx"] if ext in (".js", ".jsx") else []
+    candidates += [base] if base.lower().endswith(_TS_EXTS) else []
+    candidates += [f"{base}{e}" for e in _TS_EXTS]
+    candidates += [f"{base}/index{e}" for e in _TS_EXTS]
+    return next((c for c in candidates if c in files), None)
+
+
 def _resolve_ts(module: str, importer: str, files: AbstractSet[str]) -> str | None:
-    base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), module))
-    candidates = [base] if base.lower().endswith(_TS_EXTS) else []
-    candidates += [f"{base}{ext}" for ext in _TS_EXTS]
-    candidates += [f"{base}/index{ext}" for ext in _TS_EXTS]
-    for cand in candidates:
-        if cand in files:
-            return cand
+    return _ts_file(posixpath.normpath(posixpath.join(posixpath.dirname(importer), module)), files)
+
+
+# One alternation, strings first: `"@/*": ["./src/*"]` holds `/*` twice, so a
+# comment stripper that does not consume whole strings eats the `paths` line.
+_JSONC = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|,(?=\s*[}\]])', re.S)
+
+
+def _read_jsonc(path: Path) -> dict | None:
+    """A tsconfig as tsc reads it: comments and trailing commas allowed. None
+    when it is missing or unreadable, so a broken config means no aliases,
+    never a failed build."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    for attempt in (text, _JSONC.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else "", text)):
+        try:
+            data = orjson.loads(attempt)
+        except orjson.JSONDecodeError:
+            continue
+        return data if isinstance(data, dict) else None
     return None
+
+
+def _ts_options(root: Path, rel: str, cache: dict, depth: int = 0) -> tuple[str | None, dict | None, str]:
+    """(baseUrl, paths, folder of the config that declared paths) for one
+    config, its `extends` chain applied. A child's `paths` replaces its
+    parent's whole, as in tsc; the folder matters because without a baseUrl
+    tsc resolves the targets against the config that wrote them."""
+    key = ("file", rel)
+    if key in cache:
+        return cache[key]
+    cache[key] = (None, None, "")  # a cycle in `extends` reads as an empty parent
+    data = _read_jsonc(root / rel)
+    base_url: str | None = None
+    paths: dict | None = None
+    paths_dir = ""
+    here = posixpath.dirname(rel)
+    if data is not None and depth < 8:
+        ext = data.get("extends")
+        for parent in [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []:
+            # shortcut: a package-name `extends` (`@tsconfig/node20`) is not
+            # followed into node_modules, since such presets carry no `paths`
+            # (none of the 4 repos measured 2026-11-19 had one that did);
+            # re-check by 2027-05-19 with scripts/bench_ts_refs.py.
+            if not isinstance(parent, str) or not parent.startswith("."):
+                continue
+            prel = posixpath.normpath(posixpath.join(here, parent))
+            prel = prel if prel.endswith(".json") else prel + ".json"
+            if prel.startswith(".."):
+                continue  # above the repository: not ours to read
+            pb, pp, pd = _ts_options(root, prel, cache, depth + 1)
+            base_url = pb or base_url
+            if pp is not None:
+                paths, paths_dir = pp, pd
+        opts = data.get("compilerOptions")
+        if isinstance(opts, dict):
+            if isinstance(opts.get("baseUrl"), str):
+                base_url = posixpath.normpath(posixpath.join(here, opts["baseUrl"]))
+            if isinstance(opts.get("paths"), dict):
+                paths, paths_dir = opts["paths"], here
+        if paths is None and base_url is None and depth == 0:
+            # The stock Vite layout: tsconfig.json lists only `references` and
+            # the options sit in tsconfig.app.json. The first referenced
+            # config that declares any wins.
+            refs = data.get("references")
+            for ref in refs if isinstance(refs, list) else []:
+                rp = ref.get("path") if isinstance(ref, dict) else None
+                if not isinstance(rp, str):
+                    continue
+                rrel = posixpath.normpath(posixpath.join(here, rp))
+                rrel = rrel if rrel.endswith(".json") else posixpath.join(rrel, "tsconfig.json")
+                if rrel.startswith("..") or rrel == rel:
+                    continue
+                rb, rpaths, rd = _ts_options(root, rrel, cache, depth + 1)
+                if rpaths is not None or rb is not None:
+                    base_url, paths, paths_dir = rb, rpaths, rd
+                    break
+    cache[key] = (base_url, paths, paths_dir)
+    return cache[key]
+
+
+TsAliases = tuple[tuple[tuple[str, tuple[str, ...]], ...], str | None]
+
+
+def _ts_config(root: Path, folder: str, cache: dict) -> TsAliases | None:
+    """The alias table of the nearest tsconfig.json or jsconfig.json at or
+    above `folder`: (pattern, repo-relative targets) pairs and the baseUrl.
+    The nearest config decides, as in an editor: one with no `paths` and no
+    `baseUrl` means no aliases, even when a config higher up has them.
+    `cache` lives for one build: the MCP server is long-lived, and a
+    process-wide cache would keep serving a config the user has edited."""
+    key = ("dir", folder)
+    if key in cache:
+        return cache[key]
+    found: TsAliases | None = None
+    for name in ("tsconfig.json", "jsconfig.json"):
+        cfg = posixpath.join(folder, name) if folder else name
+        if (root / cfg).is_file():
+            base_url, paths, paths_dir = _ts_options(root, cfg, cache)
+            base = base_url if base_url is not None else paths_dir
+            table = tuple(
+                (pattern, tuple(posixpath.normpath(posixpath.join(base, t))
+                                for t in targets if isinstance(t, str)))
+                for pattern, targets in (paths or {}).items() if isinstance(targets, list))
+            found = (table, base_url) if table or base_url is not None else None
+            break
+    else:
+        found = _ts_config(root, posixpath.dirname(folder), cache) if folder else None
+    cache[key] = found
+    return found
+
+
+def _resolve_alias(module: str, ts: TsAliases, files: AbstractSet[str]) -> tuple[str | None, bool]:
+    """(file, matched) for a bare specifier under tsconfig `paths`: an exact
+    pattern first, else the wildcard pattern with the longest prefix, its
+    targets tried in order; then `baseUrl`. `matched` says a first-party
+    pattern claimed the name, so a miss is unresolved, not external."""
+    table, base_url = ts
+    targets: tuple[str, ...] = ()
+    star = ""
+    exact = [t for p, t in table if p == module]
+    if exact:
+        targets = exact[0]
+    else:
+        best = -1
+        for pattern, cand in table:
+            pre, sep, suf = pattern.partition("*")
+            if (sep and len(pre) > best and module.startswith(pre) and module.endswith(suf)
+                    and len(module) >= len(pre) + len(suf)):
+                best, targets, star = len(pre), cand, module[len(pre):len(module) - len(suf)]
+    for target in targets:
+        hit = _ts_file(target.replace("*", star, 1), files)
+        if hit:
+            return hit, True
+    if base_url is not None:
+        hit = _ts_file(posixpath.normpath(posixpath.join(base_url, module)), files)
+        if hit:
+            return hit, True
+    return None, any("node_modules/" not in t for t in targets)
 
 
 # JDK/Android platform namespaces: reserved, so no project ships them as source
@@ -93,12 +240,14 @@ def classify_import(
     # AbstractSet, not set: the only use is membership, and the code lane holds
     # its census as a frozenset — copying it per import inside the loop would be
     # O(files) work to satisfy an annotation.
-    module: str, importer: str, files: AbstractSet[str], language: str, root: Path
+    module: str, importer: str, files: AbstractSet[str], language: str, root: Path,
+    ts: TsAliases | None = None,
 ) -> tuple[str, str]:
     """Classify one import string → ("resolved", path) | ("external", top)
     | ("unresolved", module). A resolved path is always a member of `files`
     — never an edge to a nonexistent file (spec §1). Unresolvable first-party
-    imports land in "unresolved", counted in the report, never dropped."""
+    imports land in "unresolved", counted in the report, never dropped.
+    `ts` is the importer's tsconfig alias table (`_ts_config`), TS/JS only."""
     if language == "python":
         resolved = _resolve_python(module, importer, files)
         if resolved:
@@ -143,6 +292,12 @@ def classify_import(
     if module.startswith(("./", "../")) or module in (".", ".."):
         resolved = _resolve_ts(module, importer, files)
         return ("resolved", resolved) if resolved else ("unresolved", module)
+    if ts is not None:
+        resolved, matched = _resolve_alias(module, ts, files)
+        if resolved:
+            return ("resolved", resolved)
+        if matched:
+            return ("unresolved", module)
     if module.startswith(_TS_ALIAS_PREFIXES):
         return ("unresolved", module)  # alias-like: first-party, not external (spec §1)
     return ("external", module.split("/")[0])
@@ -152,7 +307,13 @@ def classify_import(
 # store — derived index at paths.index_dir()/codegraph.json
 # ---------------------------------------------------------------------------
 
-STORE_VERSION = 5   # v5: symbols carry line/end_line, call edges carry the call site's line
+STORE_VERSION = 11  # v5: symbols carry line/end_line, call edges carry the call site's line
+# v6: .tsx parsed with the tsx grammar (codeast.grammar_for); a v5 store holds its phantom symbols
+# v7: tsconfig `paths`/`baseUrl` and `.js` -> `.ts` resolve; the store lists the configs it read
+# v8: TS `import()` with a literal specifier is a deferred import and binds its names
+# v9: a capitalised JSX element is a call site of its component
+# v10: TS callees spelled as the target exports them; entries carry `binds`
+# v11: an `export * from` facade is a reexport named "*"
 
 
 def store_path() -> Path:
@@ -163,6 +324,9 @@ def store_path() -> Path:
 class CodeGraph:
     head_ref: str
     files: dict[str, dict] = _field(default_factory=dict)
+    # the tsconfig/jsconfig files the build read: their mtimes join the
+    # validity key, since an edited alias moves edges no source file records
+    configs: list[str] = _field(default_factory=list)
 
     def importers(self, path: str) -> list[str]:
         return sorted(p for p, e in self.files.items() if path in e.get("imports", []))
@@ -260,7 +424,7 @@ def _resolve_calls(sk, rel: str, files: AbstractSet[str], root: Path,
 
 
 def _resolve_calls_ts(sk, rel: str, files: AbstractSet[str], root: Path,
-                      language: str) -> list[dict]:
+                      language: str, ts: TsAliases | None = None) -> list[dict]:
     """TS/JS call edges. The specifier is a path (`./util`), not a dotted
     module, so the import-scoped spell-matcher cannot see it; the alias table
     already maps every local binding to its specifier, which is the whole
@@ -278,25 +442,58 @@ def _resolve_calls_ts(sk, rel: str, files: AbstractSet[str], root: Path,
             if not rest and head in local_defs:
                 edges.setdefault((rel, head, call.parent), call.line)
             continue
-        kind, value = classify_import(module, rel, files, language, root)
+        kind, value = classify_import(module, rel, files, language, root, ts)
         if kind == "resolved" and value != rel:
-            edges.setdefault((value, rest or head, call.parent), call.line)
+            # The callee is named as the target spells it: a namespace's
+            # member (`ns.f` -> f), a named import under its exported name
+            # (`{a as b}; b()` -> a), with a member it is reached through
+            # (`Cls.create()`, `<Parts.Body />` -> Parts.Body). A default
+            # import keeps the local spelling, the only name it has here.
+            imported = sk.import_names.get(head, "default")
+            callee = (rest or head if imported in ("*", "default")
+                      else imported + ("." + rest if rest else ""))
+            edges.setdefault((value, callee, call.parent), call.line)
     return [{"target": t, "callee": c, "caller": p, "line": edges[(t, c, p)]}
             for (t, c, p) in sorted(edges)]
 
 
+def _binds(sk, rel: str, files: AbstractSet[str], root: Path, language: str,
+           ts: TsAliases | None) -> list[list[str]]:
+    """[target, imported name, local name] for every TS/JS binding whose
+    module resolves: what code_pack reads to list a symbol's uses that are not
+    calls (a constant read, a function passed as a callback, a type). The
+    file that binds the name is the only one where its uses can be, and the
+    local name is how they are spelled there."""
+    out = set()
+    # import_names, not import_aliases: the alias table also holds the names
+    # an `export { a } from` facade re-exports, which bind nothing locally
+    for local, imported in sk.import_names.items():
+        module = sk.import_aliases.get(local)
+        kind, value = classify_import(module, rel, files, language, root, ts) if module else ("", "")
+        if kind == "resolved" and value != rel:
+            out.add((value, imported, local))
+    return [list(b) for b in sorted(out)]
+
+
 def _reexports(sk, rel: str, files: AbstractSet[str], root: Path,
-               language: str) -> list[dict]:
+               language: str, ts: TsAliases | None = None) -> list[dict]:
     """Names a facade re-exports without defining them. `__init__.py` and
     `index.ts` otherwise render as an empty file: an `__all__` of twenty names
-    and not one symbol to show for it."""
+    and not one symbol to show for it. An `export * from` facade is
+    {"name": "*"}: it names nothing, and code_pack follows it for any name
+    the source has, or a symbol behind a barrel had no caller."""
+    stars = []
+    for mod in dict.fromkeys(sk.star_exports):
+        kind, value = classify_import(mod, rel, files, language, root, ts)
+        if kind == "resolved" and value != rel:
+            stars.append({"name": "*", "from": value})
     if not sk.dunder_all:
-        return []
+        return stars
     wanted = set(sk.dunder_all) - {s.name for s in sk.symbols}
     out: list[dict] = []
 
     def take(name: str, mod: str) -> None:
-        kind, value = classify_import(mod, rel, files, language, root)
+        kind, value = classify_import(mod, rel, files, language, root, ts)
         if kind == "resolved" and value != rel:
             out.append({"name": name, "from": value})
             wanted.discard(name)
@@ -311,17 +508,18 @@ def _reexports(sk, rel: str, files: AbstractSet[str], root: Path,
         leaf = mod.rsplit(".", 1)[-1]
         if leaf in wanted:
             take(leaf, mod)
-    return out
+    return out + stars
 
 
 _EMPTY_V2: dict[str, Any] = {"module_doc": "", "module_comments": [], "dunder_all": None,
              "has_main_guard": False, "calls": [], "deferred": [], "reexports": []}
 
 
-def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, list[tuple[str, str, int]]]:
+def _file_entry(root: Path, rel: str, files: AbstractSet[str],
+                ts_cache: dict | None = None) -> tuple[dict, list[tuple[str, str, int]]]:
     """One store entry, plus the raw (name, parent) call sites for C/C++ —
     those resolve later in build_codegraph's include join, once every file's
-    symbols exist."""
+    symbols exist. `ts_cache` is the build's tsconfig cache (`_ts_config`)."""
     language = codeast.language_for(rel)
     try:
         source = (root / rel).read_text(encoding="utf-8", errors="replace")
@@ -348,6 +546,8 @@ def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, li
                 "unresolved": [], "symbols": [], "parse_error": True, **_EMPTY_V2}, []
     else:
         sk = codeast.extract_skeleton(source, language, path=rel)
+    ts = (_ts_config(root, posixpath.dirname(rel), {} if ts_cache is None else ts_cache)
+          if language in ("typescript", "javascript") else None)
     imports: list[str] = []
     external: list[str] = []
     unresolved: list[str] = []
@@ -355,7 +555,7 @@ def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, li
     for mod in dict.fromkeys(sk.imports):
         if not mod:
             continue
-        kind, value = classify_import(mod, rel, files, language, root)
+        kind, value = classify_import(mod, rel, files, language, root, ts)
         bucket = {"resolved": imports, "external": external, "unresolved": unresolved}[kind]
         if value not in bucket:
             bucket.append(value)
@@ -365,7 +565,7 @@ def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, li
     for mod in dict.fromkeys(sk.deferred_imports):
         if not mod:
             continue
-        kind, value = classify_import(mod, rel, files, language, root)
+        kind, value = classify_import(mod, rel, files, language, root, ts)
         if kind == "resolved":
             if value not in deferred:
                 deferred.append(value)
@@ -373,6 +573,10 @@ def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, li
                 imports.append(value)
         elif kind == "external" and value not in external:
             external.append(value)
+        elif kind == "unresolved" and value not in unresolved:
+            # a first-party miss is reported wherever it was imported from: a
+            # TS `await import("@/x")` is deferred, and dropping it here hid it
+            unresolved.append(value)
     entry = {
         "language": language,
         "imports": imports,
@@ -388,12 +592,15 @@ def _file_entry(root: Path, rel: str, files: AbstractSet[str]) -> tuple[dict, li
         "module_doc": sk.module_doc,
         "module_comments": sk.module_comments,
         "dunder_all": sk.dunder_all,
-        "reexports": _reexports(sk, rel, files, root, language),
+        "reexports": _reexports(sk, rel, files, root, language, ts),
+        # TS/JS only, so every other entry stays byte-identical to v9
+        **({"binds": _binds(sk, rel, files, root, language, ts)}
+           if language in ("typescript", "javascript") else {}),
         "has_main_guard": sk.has_main_guard,
         # C/C++ edges come from the graph-level include join in build_codegraph
         "calls": (_resolve_calls(sk, rel, files, root, language)
                   if language in ("python", "java")
-                  else _resolve_calls_ts(sk, rel, files, root, language)
+                  else _resolve_calls_ts(sk, rel, files, root, language, ts)
                   if language in ("typescript", "javascript") else []),
         "parse_error": sk.parse_error,
     }
@@ -435,21 +642,24 @@ def build_codegraph(root: Path) -> CodeGraph:
     files = set(current)
     entries: dict[str, dict] = {}
     c_raw: dict[str, list[tuple[str, str, int]]] = {}
+    ts_cache: dict = {}
     for rel in current:
-        entry, raw_calls = _file_entry(root, rel, files)
+        entry, raw_calls = _file_entry(root, rel, files, ts_cache)
         entries[rel] = entry
         if raw_calls:
             c_raw[rel] = raw_calls
     for rel, raw in c_raw.items():
         entries[rel]["calls"] = _join_c_calls(rel, raw, entries)
-    return CodeGraph(head_ref=gitstate.head_ref(root) or "", files=entries)
+    configs = sorted(k[1] for k in ts_cache if k[0] == "file" and (root / k[1]).is_file())
+    return CodeGraph(head_ref=gitstate.head_ref(root) or "", files=entries, configs=configs)
 
 
 def _serialize(graph: CodeGraph) -> bytes:
     # OPT_SORT_KEYS → byte-for-byte deterministic for the same repo state
     # (symbols stay lists in document order; sorting only touches map keys).
     return orjson.dumps(
-        {"version": STORE_VERSION, "head_ref": graph.head_ref, "files": graph.files},
+        {"version": STORE_VERSION, "head_ref": graph.head_ref, "files": graph.files,
+         "configs": graph.configs},
         option=orjson.OPT_SORT_KEYS,
     )
 
@@ -478,7 +688,12 @@ def _still_valid(data: dict, root: Path, current: list[str], sp: Path) -> bool:
         return False
     try:
         store_mtime = sp.stat().st_mtime
-        return all((root / rel).stat().st_mtime <= store_mtime for rel in current)
+        # shortcut: a tsconfig ADDED where none was read goes unseen until a
+        # source file or the file set changes, which adding the aliases it
+        # serves does; watch every folder's config if a stale graph is seen
+        # by 2027-05-19, else drop this note.
+        return all((root / rel).stat().st_mtime <= store_mtime
+                   for rel in [*current, *data.get("configs", [])])
     except OSError:
         return False
 
@@ -496,7 +711,8 @@ def load_codegraph(vault: Path | str) -> CodeGraph | None:
         try:
             data = orjson.loads(sp.read_bytes())
             if data.get("version") == STORE_VERSION and _still_valid(data, root, current, sp):
-                return CodeGraph(head_ref=data.get("head_ref", ""), files=data.get("files", {}))
+                return CodeGraph(head_ref=data.get("head_ref", ""), files=data.get("files", {}),
+                                 configs=data.get("configs", []))
         except Exception:
             _paths.quarantine(sp)  # corrupt derived store: aside for doctor, then rebuild
     graph = build_codegraph(root)

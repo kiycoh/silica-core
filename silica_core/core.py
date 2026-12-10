@@ -1844,13 +1844,13 @@ def silica_read(
 def silica_code_pack(
     target: Annotated[str, Field(description="Root-relative source path, optionally narrowed with '#Class', '#Class.member' or '#L<line>' (the symbol whose declaration spans that line)")],
     budget_chars: Annotated[int, Field(description="Character budget for the whole pack; the target is always served")] = 24000,
-    sections: Annotated[list[str] | None, Field(description="Sections besides the target: any of 'hierarchy', 'callers', 'neighborhood', 'external', 'importers'. Empty = all")] = None,
+    sections: Annotated[list[str] | None, Field(description="Sections besides the target: any of 'hierarchy', 'callers', 'references', 'neighborhood', 'external', 'importers'. Empty = all")] = None,
 ) -> dict:
     """Use before editing or explaining a source file, or when a traceback or
     a diff names `file:line`: one call serves the file, a `#Class.member`, or
-    the symbol at `#L<line>`, with its supertypes, extenders, callers, the
-    signatures it names, external dependencies and importers, inside a
-    character budget. Static AST only, same repo state, same bytes. Check
+    the symbol at `#L<line>`, with its supertypes, extenders, callers, its
+    other uses (references, TS/JS), the signatures it names, external
+    dependencies and importers, inside a character budget. Static AST only, same repo state, same bytes. Check
     `truncated` before treating the target as complete; `dropped` names what
     did not fit. `languages` lists the parsers this install has."""
     from silica_core.kernel.code import codepack

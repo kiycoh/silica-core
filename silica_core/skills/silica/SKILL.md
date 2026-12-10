@@ -116,9 +116,12 @@ only, search covers the documents; use native repository tools to locate
 source code. While the server builds its vectors at start `dense` says
 `warming`: the search is lexical meanwhile, not broken.
 
-`silica_code_pack(target, budget_chars)` gives one source file with its
-supertypes, extenders, the signatures it names, external dependencies and
-importers inside a budget. Use it for a known target when the task needs
+`silica_code_pack(target, budget_chars)` gives one source file, or the
+symbol at `#Name` or `#L<line>`, with its supertypes, extenders, callers,
+its other uses (references, TS/JS), the signatures it names, external
+dependencies and importers inside a budget. An empty callers or references
+list is not "unused": the resolution is static, and a call through an
+instance, among others, is not resolved (TOOLS.md lists the rest). Use it for a known target when the task needs
 those relationships; a sufficient search hit or direct read needs no pack.
 Check `truncated` before treating the target as complete.
 

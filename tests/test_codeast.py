@@ -96,6 +96,32 @@ def test_typescript_imports_and_symbols():
     assert by_name["run"].parent == "Machine"
 
 
+TSX_SRC = '''\
+import { Button } from "./button";
+
+export function Panel({ title }: { title: string }) {
+  const n = count(title);
+  return <div className="p"><Button label={title} />{n} items</div>;
+}
+
+export const Footer = () => <footer>done</footer>;
+
+function count(s: string): number {
+  return s.length;
+}
+'''
+
+
+def test_tsx_is_parsed_with_the_jsx_grammar():
+    # the plain typescript grammar reads JSX as syntax errors: the component
+    # bodies broke into phantom constants and the declarations after them
+    # vanished from the skeleton
+    sk = extract_skeleton(TSX_SRC, "typescript", path="src/panel.tsx")
+    assert [(s.kind, s.name) for s in sk.symbols] == [
+        ("function", "Panel"), ("function", "Footer"), ("function", "count")]
+    assert next(s for s in sk.symbols if s.name == "count").line == 10
+
+
 def test_unparseable_source_returns_empty_skeleton():
     sk = extract_skeleton("\x00\x01garbage((", "python", path="x.py")
     assert isinstance(sk, ModuleSkeleton)  # never raises

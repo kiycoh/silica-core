@@ -3,7 +3,9 @@
 
 """codepack - deterministic context pack for one source file (spec-code-recall).
 
-Not a ranker: a budgeted closure over facts the codegraph store already holds.
+Not a ranker: a budgeted closure over facts the codegraph store holds, plus,
+for `references` (TS/JS), one parse of each file whose imports bind the
+target, since a use that is no call is not an edge the store keeps.
 In the vault relevance is unknown and has to be estimated (RRF fusion, reranker);
 in code it is given, and it is reachability. So no embeddings (D1), no language
 server (ADR-0022), no scoring. Same repo state, same bytes, like
@@ -12,14 +14,12 @@ codegraph._serialize.
 The asymmetry that makes the pack worth its budget: verbatim only what you are
 about to rewrite, signatures for everything around it (D5).
 
-# ponytail: kill by 2026-10-28 if unused. Exposure (re-verified 2026-08-19):
-# NOT in the chat agent's default toolset. `silica_code_pack` is in
-# constraints._CHAT_EXCLUDED, so a chat turn only sees it when the user names
-# it (constraints._summoned). Reachable otherwise behind `silica-core mcp --all`.
-# Instrumented 2026-08-19: every invocation stamps a timestamp line to
-# <index>/codepack_usage.log (codedocs_tool._stamp_code_pack_use), so at the
-# kill date `grep -c . ~/.silica/index/*/codepack_usage.log` answers the
-# disuse question with data instead of chat silence.
+# ponytail: kill by 2026-10-28 if unused. That date passed, and the marker
+# cannot fire here: the exposure and the usage log it cites
+# (constraints._CHAT_EXCLUDED, codedocs_tool._stamp_code_pack_use) are the
+# agent's, not this package's. In silica-core the tool is one of the five in
+# core.FUNCTIONS and nothing counts its calls, so disuse has no data. The
+# owner rules on keep or kill; raised 2026-11-19, decide by 2026-12-15.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from silica_core.kernel.code import codegraph
+from silica_core.kernel.code.codeast.base import grammar_for
 from silica_core.kernel.recall import paths as _paths
 
 BUDGET_CHARS = 24000
@@ -119,7 +120,7 @@ def _find_decl(node, src: bytes, kinds: tuple[str, ...], name: str):
     return None
 
 
-def _symbol_source(source: str, language: str, selector: str) -> str | None:
+def _symbol_source(source: str, language: str, selector: str, path: str) -> str | None:
     """Verbatim declaration text for "Class", "Class.member" or a top-level
     name. Reparses this one file: no offset is persisted, so Symbol and
     STORE_VERSION stay untouched (D7). None when the family has no selector
@@ -130,7 +131,7 @@ def _symbol_source(source: str, language: str, selector: str) -> str | None:
     try:
         from tree_sitter_language_pack import get_parser
         src = source.encode("utf-8")
-        node = get_parser(language).parse(src).root_node
+        node = get_parser(grammar_for(language, path)).parse(src).root_node
     except Exception:
         return None
     outer, _, inner = selector.partition(".")
@@ -142,14 +143,28 @@ def _symbol_source(source: str, language: str, selector: str) -> str | None:
     return src[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
 
 
+def _span_source(source: str, entry: dict, selector: str) -> str | None:
+    """The selected symbol's lines from the span the store keeps (v5), for
+    what `_DECL_NODES` cannot name: `export const f = () => ...`, the
+    dominant TS idiom, a value constant, a type alias, a C declarator. Without
+    it those selectors degraded to a file pack, and `callers`, which runs
+    only on a symbol, never ran for them."""
+    for s in entry.get("symbols", []):
+        qual = f"{s['parent']}.{s['name']}" if s.get("parent") else s.get("name", "")
+        if qual == selector and 0 < s.get("line", 0) <= s.get("end_line", 0):
+            return "\n".join(source.splitlines()[s["line"] - 1:s["end_line"]])
+    return None
+
+
 def _target_block(source: str, entry: dict, selector: str, budget_chars: int,
-                  dropped: list[str]) -> tuple[str, str]:
+                  dropped: list[str], path: str) -> tuple[str, str]:
     """(body, mode). Verbatim when it fits, the selected symbol plus the rest
     as an outline when a selector resolves, the file outline otherwise. An
     empty outline is not an improvement, so the truncated source stays: never
     serve less than the target (spec section 6)."""
     if selector:
-        picked = _symbol_source(source, entry.get("language") or "", selector)
+        picked = (_symbol_source(source, entry.get("language") or "", selector, path)
+                  or _span_source(source, entry, selector))
         if picked is not None:
             rest = _outline(entry, skip=selector)
             tail = f"\n\n-- rest of file, outline --\n{rest}" if rest else ""
@@ -403,14 +418,165 @@ def _neighborhood(graph, path: str, entry: dict,
     return out
 
 
+# A use is an identifier node, so a string, a comment, an object key
+# (`{ NAME: 1 }`) or a property (`x.NAME`) never is: measured 2026-11-19, a
+# line regex scored 0.76 and 0.91 precision against findReferences on two
+# repos, test titles and JSDoc mostly.
+_USE_NODES = frozenset({"identifier", "type_identifier", "shorthand_property_identifier"})
+_NOT_A_USE_UNDER = frozenset({"import_statement", "jsx_closing_element", "export_specifier"})
+_REF_LINES_SHOWN = 10
+
+
+# The declarations whose field names the binding they introduce. A list of
+# declarations and not of uses, because a use's parent may carry a `name`
+# field too: `Box<number>` is a generic_type whose `name` is Box, and a rule
+# that read every `name` field as a declaration lost every generic type use.
+_DECLARING = {
+    "variable_declarator": "name", "function_declaration": "name",
+    "generator_function_declaration": "name", "function_expression": "name",
+    "class_declaration": "name", "abstract_class_declaration": "name", "class": "name",
+    "interface_declaration": "name", "type_alias_declaration": "name",
+    "enum_declaration": "name", "type_parameter": "name",
+    "required_parameter": "pattern", "optional_parameter": "pattern",
+    "arrow_function": "parameter", "pair_pattern": "value", "catch_clause": "parameter",
+}
+
+
+def _declares(node) -> bool:
+    """`node` is the name a declaration introduces, a parameter or a
+    destructuring target, not a use of anything."""
+    p = node.parent
+    if p is None:
+        return False
+    if p.type in ("formal_parameters", "array_pattern", "rest_pattern"):  # bare JS parameters
+        return True
+    fieldname = _DECLARING.get(p.type)
+    return fieldname is not None and p.child_by_field_name(fieldname) == node
+
+
+def _uses(root, src: bytes, local: str, member: str) -> list[int]:
+    """1-based lines where `local`, or `local.member` when `member` is given,
+    is used. Starts from the textual hits and asks the tree for the node at
+    each, so a file costs one parse and no walk."""
+    needle, lines = local.encode("utf-8"), []
+    want = f"{local}.{member}"
+    at = src.find(needle)
+    while at != -1:
+        node = root.descendant_for_byte_range(at, at + len(needle))
+        at = src.find(needle, at + len(needle))
+        if (node is None or node.type not in _USE_NODES
+                or node.end_byte - node.start_byte != len(needle) or _declares(node)):
+            continue
+        up, skip = node.parent, False
+        while up is not None and not skip:
+            skip = up.type in _NOT_A_USE_UNDER or (
+                up.type == "export_statement" and up.child_by_field_name("source") is not None)
+            up = up.parent
+        if skip:
+            continue
+        if member:
+            # climb the member chain this name heads until it reads `local.member`
+            up = node.parent
+            while up is not None and up.type in ("member_expression", "nested_type_identifier",
+                                                 "nested_identifier"):
+                if src[up.start_byte:up.end_byte].decode("utf-8", "replace") == want:
+                    break
+                up = up.parent
+            else:
+                continue
+            if up is None:
+                continue
+        lines.append(node.start_point[0] + 1)
+    return lines
+
+
+def _enclosing(symbols: list[dict], line: int) -> str:
+    """The innermost symbol whose span holds `line`, qualified (`Cls.method`),
+    "" when none does. Every walker records a call's caller as its top-level
+    container, so a call in a method read `in Cls` and sent the reader into
+    the class to find which method."""
+    inside = [s for s in symbols if 0 < s.get("line", 0) <= line <= s.get("end_line", 0)]
+    if not inside:
+        return ""
+    s = min(inside, key=lambda s: s["end_line"] - s["line"])
+    return f"{s['parent']}.{s['name']}" if s.get("parent") else s["name"]
+
+
+def _sources(graph, path: str, name: str) -> set[str]:
+    """`path` and every facade that re-exports `name` from it, by name or by
+    `export *`, through any number of facades: a caller that imports the
+    barrel calls the same symbol. Measured 2026-11-19 on a repo held out of
+    this tuning: following `export *` found 192 of its 11,764 use lines that
+    were missing, and use recall went from 0.978 to 0.995."""
+    found = {path}
+    while True:
+        more = {p for p, e in graph.files.items() if p not in found and any(
+            r.get("name") in (name, "*") and r.get("from") in found for r in e.get("reexports", []))}
+        if not more:
+            return found
+        found |= more
+
+
+def _references(graph, root: Path, path: str, selector: str,
+                listed: set[tuple[str, int]]) -> list[tuple[str, str]]:
+    """(file, block) per file that binds the selected symbol: the lines that
+    use it and are not already under callers, each with its enclosing symbol.
+    These are the uses a call edge cannot be: a constant read, a function
+    handed over as a callback, a type, a second call site in the same caller.
+    Measured 2026-11-19 against TypeScript's own findReferences on three
+    repos: 449, 259 and 212 (symbol, file) pairs held a use of this kind. With
+    this section, callers and references together found 99.3 to 99.9% of the
+    use lines on four repos, one held out, at 0.996 precision or better
+    (scripts/bench_ts_refs.py).
+
+    Only a file whose import binds the name is searched, under the local name
+    it binds, so a same-named local elsewhere is never a use and a renamed
+    import still is. Re-export facades are followed (`_sources`). A default
+    import counts when its local name is the symbol's own.
+    shortcut: no scopes, so a parameter or local that shadows the binding
+    inside a function still counts as a use; resolve scopes if precision
+    against findReferences falls below 0.97 on a real repo."""
+    from tree_sitter_language_pack import get_parser
+
+    top, _, member = selector.partition(".")
+    sources = _sources(graph, path, top)
+    out: list[tuple[str, str]] = []
+    for f in sorted(graph.files):
+        if f == path:
+            continue
+        spelled = set()
+        for target, imported, local in graph.files[f].get("binds", []):
+            if target not in sources:
+                continue
+            if imported == top or (imported == "default" and local == top):
+                spelled.add((local, member))
+            elif imported == "*":
+                spelled.add((local, selector))
+        if not spelled:
+            continue
+        try:
+            src = (root / f).read_bytes()
+            tree = get_parser(grammar_for(graph.files[f].get("language") or "", f)).parse(src)
+        except (OSError, LookupError, ValueError):
+            continue  # gone since the build, or no grammar: the file is still under importers
+        symbols = graph.files[f].get("symbols", [])
+        hits = [f"{n} in {_enclosing(symbols, n) or '<module>'}"
+                for n in sorted({n for local, m in spelled for n in _uses(tree.root_node, src, local, m)})
+                if (f, n) not in listed]
+        if hits:
+            more = f", +{len(hits) - _REF_LINES_SHOWN} more" if len(hits) > _REF_LINES_SHOWN else ""
+            out.append((f, f"{f}: " + ", ".join(hits[:_REF_LINES_SHOWN]) + more))
+    return out
+
+
 def code_pack(vault: Path | str, target: str,
               budget_chars: int = BUDGET_CHARS,
               sections: list[str] | None = None) -> dict:
     """Context pack for `target` ("path", "path#Class", "path#Class.member" or
     "path#L<line>", the innermost symbol whose declaration spans that line).
 
-    `sections` (None = all) names which of hierarchy / callers / neighborhood
-    / external / importers to emit; the target is always served. The tool is stateless,
+    `sections` (None = all) names which of hierarchy / callers / references /
+    neighborhood / external / importers to emit; the target is always served. The tool is stateless,
     so the second pack in the same package would otherwise repay the same
     neighbourhood outline (paths.py came back in every pack under
     kernel/write, 2026-09-03) with no way to say "already seen".
@@ -450,7 +616,10 @@ def code_pack(vault: Path | str, target: str,
     graph = codegraph.load_codegraph(vault)
     dropped: list[str] = []
     if graph is None:
-        dropped.append("note: no code graph (vault is not inside a git repo)")
+        # the remedy, not just the state: the graph lists its files through
+        # git, and an agent that read only "not a git repo" stopped there
+        dropped.append("note: no code graph: the folder is not inside a git repo, and the graph "
+                       "lists its files through git (`git init` there enables it; no commit needed)")
         entry: dict = {}
         head_ref = ""
     else:
@@ -468,7 +637,7 @@ def code_pack(vault: Path | str, target: str,
         # the store keeps, so the file is not opened just to learn what to ask
         want = int(selector[1:])
         inside = [s for s in entry.get("symbols", [])
-                  if s.get("kind") in ("function", "method", "class")
+                  if s.get("kind") in ("function", "method", "class", "constant", "type")
                   and 0 < s.get("line", 0) <= want <= s.get("end_line", 0)]
         if inside:
             s = min(inside, key=lambda s: s["end_line"] - s["line"])
@@ -482,23 +651,47 @@ def code_pack(vault: Path | str, target: str,
     # can select verbatim over an outline that would have fit inside it.
     # "verbatim" is the longest mode word, so sizing on it bounds every mode.
     overhead = len(f"## target {path} @ {head_ref} mode: verbatim\n") + 1
-    body, mode = _target_block(source, entry, selector, budget_chars - overhead, dropped)
+    body, mode = _target_block(source, entry, selector, budget_chars - overhead, dropped, path)
     chunks = [f"## target {path} @ {head_ref} mode: {mode}\n{body}"]
     emitted_sections: dict[str, list[str]] = {"target": [path]}
     # one scan of the graph, not two: `fan-in` is defined as len(importers)
     importers = [(p, p) for p in (graph.importers(path) if graph is not None else [])]
     # The call sites of the selected symbol the graph resolved, `path:line in
-    # caller`. Static and import-scoped: a call through an instance, an alias
-    # the graph could not bind, or a dynamic dispatch is not an edge, so an
+    # caller`. Static and import-scoped: a call through an instance or a
+    # receiver, or a computed `import()`, is not an edge, so an
     # empty list is not "unused". Only with a symbol: a file has no callee.
     callers: list[tuple[str, str]] = []
     if graph is not None and mode == "symbol":
         name = selector.rsplit(".", 1)[-1]
+        sources = _sources(graph, path, selector.split(".", 1)[0])
         for src_path in sorted(graph.files):
             for e in graph.files[src_path].get("calls", []):
-                if e.get("target") == path and e.get("callee", "").rsplit(".", 1)[-1] == name:
+                callee = e.get("callee", "")
+                # the last segment is how Python spells a member call
+                # (`Cls.create()` -> create); TS keeps the exported name in
+                # front (`Parts.Body`), a use of the selector's own symbol
+                tgt = e.get("target")
+                if (tgt == path or (tgt in sources and src_path != path)) and (
+                        callee.rsplit(".", 1)[-1] == name or callee.startswith(selector + ".")):
                     where = f"{src_path}:{e['line']}" if e.get("line") else src_path
-                    callers.append((where, f"{where} in {e.get('caller') or '<module>'}"))
+                    within = (_enclosing(graph.files[src_path].get("symbols", []), e["line"])
+                              if e.get("line") else "") or e.get("caller") or "<module>"
+                    callers.append((where, f"{where} in {within}"))
+        # by file, then line: edges come sorted by target, and a facade's
+        # edge would otherwise land between two lines of the same file
+        callers.sort(key=lambda c: (c[0].rpartition(":")[0] or c[0],
+                                    int(c[0].rpartition(":")[2]) if ":" in c[0] else 0))
+    references: list[tuple[str, str]] = []
+    if graph is not None and mode == "symbol" and (sections is None or "references" in sections):
+        if entry.get("language") in ("typescript", "javascript"):
+            # subtract only what the pack will show: references asked for
+            # alone must still list the call sites
+            listed = ({(w.rsplit(":", 1)[0], int(w.rsplit(":", 1)[1])) for w, _ in callers if ":" in w}
+                      if sections is None or "callers" in sections else set())
+            references = _references(graph, root, path, selector, listed)
+        elif sections is not None:
+            dropped.append("note: references are read from TS/JS import bindings; "
+                           "none for this language, which is not 'unused'")
     # A Python stdlib import is not a dependency anyone needs to fetch, and
     # listed in `dropped` it read as a fetchable section ("external: hashlib").
     # Other languages keep their externals: no stdlib roster to check against.
@@ -509,6 +702,7 @@ def code_pack(vault: Path | str, target: str,
     for name, entries in (
         ("hierarchy", _hierarchy(graph, path, entry)),
         ("callers", callers),
+        ("references", references),
         ("neighborhood", _neighborhood(graph, path, entry, source)),
         ("external", external),
         ("importers", importers),
@@ -518,7 +712,9 @@ def code_pack(vault: Path | str, target: str,
         # len(entries), not len(emitted): the count is the repo-wide total even
         # when the budget trimmed the list printed underneath it.
         header = f"## {name}" + (f" (fan-in {len(entries)})" if name == "importers"
-                                 else " (static, import-scoped)" if name == "callers" else "")
+                                 else " (static, import-scoped)" if name == "callers"
+                                 else " (uses beyond callers, by import binding)" if name == "references"
+                                 else "")
         emitted: list[str] = []
         for label, block in entries:
             # a chunk costs "\n\n" + header + "\n" the first time, "\n" after

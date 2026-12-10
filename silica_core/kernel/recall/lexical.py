@@ -86,7 +86,9 @@ def _fold(word: str) -> str:
 # set or every Italian note indexes its own function words.
 STOPWORDS_FOLDED = frozenset(_fold(w) for w in STOPWORDS)
 
-TOKENIZER_VERSION = 8  # bumped when the token stream changes; the index rebuilds
+# 9: a .tsx file's units come from the tsx grammar (codeast.grammar_for), so
+# an index built on 8 cites phantom symbols at offsets that no longer exist
+TOKENIZER_VERSION = 9  # bumped when the token stream changes; the index rebuilds
 
 
 _WORD = re.compile(r"[^\W_]+")
