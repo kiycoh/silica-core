@@ -13,8 +13,9 @@ import { GUIDANCE, START } from './guidance.ts'
 // QUESTION and IDENTIFIER are its two regexes as measured on 2026-09-10.
 const QUESTION = /\?|^\s*(what|where|how|why|which|when|who|does|do|is|are|can|list|explain|describe|find)\b/i
 // a backtick, snake_case, camelCase, a path or an extension, `::`, `#L`: the
-// prompt names something grep can look for
-const IDENTIFIER = /`|\b[A-Za-z]\w*_\w+\b|\b[A-Za-z]*[a-z][A-Z]\w*\b|\/\w|\.\w{1,4}\b|::|#L\d/
+// prompt names something grep can look for. An extension opens with a letter
+// (since 2026-11-28): `0.5` is a number, and it used to silence the line
+const IDENTIFIER = /`|\b[A-Za-z]\w*_\w+\b|\b[A-Za-z]*[a-z][A-Z]\w*\b|\/\w|\.[A-Za-z]\w{0,3}\b|::|#L\d/
 
 export const NUDGE = 'silica-core: this question names no identifier. Before any grep (a Grep tool, or grep or rg in a shell), Glob or Read, state whether silica_search applies (yes or no); if yes, call it first with the question as `query`.'
 

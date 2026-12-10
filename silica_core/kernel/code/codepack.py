@@ -93,6 +93,10 @@ _DECL_NODES: dict[str, tuple[str, ...]] = {
 }
 _DECL_NODES["javascript"] = _DECL_NODES["typescript"]
 _LINE_SELECTOR = re.compile(r"L[1-9]\d*")
+# What the callers section says when the graph resolved no edge to the symbol:
+# missing, the section read as "nobody calls this"
+NO_CALLERS = ('none resolved: a call through an instance, an alias the graph could not bind, '
+              'or a dynamic dispatch is not an edge, so this is not "unused"')
 
 
 def _find_decl(node, src: bytes, kinds: tuple[str, ...], name: str):
@@ -528,6 +532,16 @@ def code_pack(vault: Path | str, target: str,
             emitted_sections.setdefault(name, []).append(label)
         if emitted:
             chunks.append(header + "\n" + "\n".join(emitted))
+        elif name == "callers" and mode == "symbol" and graph is not None and not entries:
+            # no edge at all, not edges the budget dropped: costed like an entry
+            cost = len(header) + 3 + len(NO_CALLERS)
+            if stop or used + cost > budget_chars:
+                stop = True
+                dropped.append("callers: none resolved")
+            else:
+                used += cost
+                chunks.append(header + "\n" + NO_CALLERS)
+                emitted_sections["callers"] = []
     out = {
         "text": "\n\n".join(chunks) + "\n",
         "sections": emitted_sections,

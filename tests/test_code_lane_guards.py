@@ -217,3 +217,22 @@ def test_callers_section_names_the_call_sites(tmp_path, monkeypatch):
     only = codepack.code_pack(repo, "pkg/util.py#helper", sections=["callers"])
     assert set(only["sections"]) == {"target", "callers"}
     assert "callers" not in codepack.code_pack(repo, "pkg/util.py")["sections"]
+
+
+def test_callers_section_says_when_the_graph_resolved_none(tmp_path, monkeypatch):
+    """Zero edges is a statement about the graph, not about the code: a method
+    reached through an instance has callers the graph cannot see, so the
+    section says none resolved instead of going missing."""
+    repo = tmp_path
+    _init_repo(repo)
+    _commit(repo, "pkg/mod.py", "class K:\n    def m(self):\n        return 1\n", "mod")
+    _commit(repo, "app.py", "from pkg.mod import K\n\n\ndef main(k: K):\n    return k.m()\n", "app")
+    monkeypatch.setattr(codegraph, "store_path", lambda: repo / "cg.json")
+    pack = codepack.code_pack(repo, "pkg/mod.py#K.m")
+    assert pack["sections"]["callers"] == [], pack["sections"]
+    assert "## callers (static, import-scoped)\n" + codepack.NO_CALLERS in pack["text"]
+    # the line is costed like an entry: a budget the target fills drops it
+    bare = codepack.code_pack(repo, "pkg/mod.py#K.m", sections=[])
+    tight = codepack.code_pack(repo, "pkg/mod.py#K.m", budget_chars=len(bare["text"]) + 10)
+    assert tight["target_mode"] == "symbol" and "callers" not in tight["sections"]
+    assert "callers: none resolved" in tight["dropped"]

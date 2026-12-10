@@ -409,8 +409,10 @@ from the end of that order. `callers` exists only for a symbol target: the
 call sites of that symbol the graph resolved, one `path:line in caller` per
 edge. Static and import-scoped, which is a ceiling to keep in view: a call
 through an instance, an alias the graph could not bind, or a dynamic
-dispatch is not an edge, so an empty list is not "unused". Measured on this
-repository, 1,294 of 1,303 edges carry a caller and every edge a line.
+dispatch is not an edge, so an empty list is not "unused": with no edge the
+section says `none resolved` and why, and `sections.callers` is `[]`.
+Measured on this repository, 1,294 of 1,303 edges carry a caller and every
+edge a line.
 
 ## 5. `silica_write_note` — explicit, atomic, guarded
 

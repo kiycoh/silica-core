@@ -30,6 +30,18 @@ describe('the prompt nudge', () => {
     expect(r.context ?? []).toEqual([])
   })
 
+  test('a decimal is not an identifier: the question still gets the line', async ($, on) => {
+    session(on, true)
+    const r = await submit($, 'Why does rounding 0.5 give a wrong result?')
+    expect(r.context).toEqual([NUDGE])
+  })
+
+  test('a file extension is an identifier: the question gets nothing', async ($, on) => {
+    session(on, true)
+    const r = await submit($, 'What does core.py do?')
+    expect(r.context ?? []).toEqual([])
+  })
+
   test('a statement gets nothing', async ($, on) => {
     session(on, true)
     const r = await submit($, 'Commit the change')
