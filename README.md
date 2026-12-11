@@ -98,6 +98,20 @@ the tool description and the block `silica-core setup claude` writes say so. The
 contract, the reply shapes and the acceptance checks are in
 [TOOLS.md](TOOLS.md). Nothing needs an API key or a network.
 
+## Library
+
+```python
+from silica_core import Engine
+eng = Engine("path/to/folder")
+eng.search("compaction", within=["projects/lsm"])
+eng.read("projects/lsm/notes.md", section="Flush", within=["projects/lsm"])
+eng.files(within=["projects/lsm"])
+```
+
+One `Engine` is live per process: constructing another retires the first.
+`within` scopes the statistics too: a scoped reply's scores, counts and word lists are computed over the listed files alone.
+Outside `within` a file reads as missing.
+
 ## How search says no
 
 A ranked list always has a top, even when the corpus does not answer. Three

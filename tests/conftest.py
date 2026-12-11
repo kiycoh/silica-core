@@ -97,3 +97,114 @@ def tmp_vault(tmp_path, monkeypatch):
 
     yield _VaultHelper()
     silica_core.driver._driver = None
+
+
+# The two roots of the scoped-reply tests: `full` holds a/ and b/, `alone` only
+# what an allow-list of ["a"] admits. A scoped reply over `full` must equal the
+# plain reply over `alone` (spec decision 3), so every test compares the two.
+SOURCED = '---\nsource_file: "b/orig.pdf"\nsource_sha256: ' + "ab" * 32 + "\n---\n"
+FILES = {
+    "a/one.md": "memtable compaction leveled",
+    "a/two.md": "memtable flush",
+    "b/three.md": "compaction rossi tiered",
+    "b/four.md": "rossetti appeal " + "filler " * 20,
+    "a/long.md": "# Long A\n\n## Write path\n\nWrites land in a memtable before any flush.\n\n"
+                 "## Compaction\n\nLeveled compaction merges sorted runs; tiered compaction "
+                 "trades read amplification for write amplification.\n\n## Flush\n\nA tiered flush "
+                 "writes the memtable out as one sorted run.\n",
+    "b/long.md": "# Long B\n\n## Rossi\n\nThe rossi file holds the compaction schedule.\n\n"
+                 "## Tiering\n\nTiered flush and tiered compaction, again and again.\n",
+    # Two parts of one source outside `a/`: their `documents` row and their
+    # hits must not name it, stat it or hash it.
+    "a/conv.md": SOURCED + "# Part one\n\ncompaction notes from the scanned report\n",
+    "a/conv2.md": SOURCED + "# Part two\n\nmore compaction notes, memtable sizing\n",
+}
+BINARY = {"a/scan.pdf": b"%PDF-1.4\0binary", "a/memo.docx": b"PK\0junk", "b/orig.pdf": b"%PDF-1.4\0other",
+          "b/memo.docx": b"PK\0other"}
+
+
+class TwoRoots:
+    def __init__(self, full, alone, monkeypatch):
+        import silica_core.core as core
+        from silica_core.config import CONFIG
+
+        self.full, self.alone, self.core, self._config, self._mp = full, alone, core, CONFIG, monkeypatch
+
+    def at(self, root) -> None:
+        self._mp.setattr(self._config, "vault_path", str(root))
+
+    def add(self, rel: str, data: str | bytes) -> None:
+        """A file in `full`, and in `alone` when it sits under a/."""
+        for root in (self.full, self.alone) if rel.startswith("a/") else (self.full,):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    def search_full(self, q, **kw) -> dict:
+        self.at(self.full)
+        return self.core._run_search(q, **kw)
+
+    def search_alone(self, q, **kw) -> dict:
+        self.at(self.alone)
+        return self.core._run_search(q, **kw)
+
+    def read_full(self, path, **kw) -> dict:
+        self.at(self.full)
+        return self.core._run_read(path, **kw)
+
+    def read_alone(self, path, **kw) -> dict:
+        self.at(self.alone)
+        return self.core._run_read(path, **kw)
+
+    def files_full(self, **kw) -> dict:
+        self.at(self.full)
+        return self.core._run_files(**kw)
+
+    def files_alone(self, **kw) -> dict:
+        self.at(self.alone)
+        return self.core._run_files(**kw)
+
+    def walk_full(self, **kw) -> list:
+        self.at(self.full)
+        return list(self.core.walk(**kw))
+
+    def walk_alone(self, **kw) -> list:
+        self.at(self.alone)
+        return list(self.core.walk(**kw))
+
+    def unreadable_full(self, **kw) -> dict:
+        self.at(self.full)
+        return self.core.unreadable(**kw)
+
+    def unreadable_alone(self, **kw) -> dict:
+        self.at(self.alone)
+        return self.core.unreadable(**kw)
+
+    def version_of_full(self, path, **kw):
+        self.at(self.full)
+        return self.core.version_of(path, **kw)
+
+    def version_of_alone(self, path, **kw):
+        self.at(self.alone)
+        return self.core.version_of(path, **kw)
+
+
+@pytest.fixture
+def two_roots(tmp_path, monkeypatch):
+    import silica_core.core as core
+    from silica_core.kernel.recall import paths
+
+    full, alone = tmp_path / "full", tmp_path / "alone"
+    for root, keep in ((full, lambda p: True), (alone, lambda p: p.startswith("a/"))):
+        for rel, text in FILES.items():
+            if keep(rel):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+        for rel, data in BINARY.items():
+            if keep(rel):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+    core._section_cache.clear()
+    # Each root its own index through the per-vault digest: one shared dir
+    # would let each build prune the other's entries.
+    assert paths.index_dir_for(str(full)) != paths.index_dir_for(str(alone))
+    return TwoRoots(full, alone, monkeypatch)

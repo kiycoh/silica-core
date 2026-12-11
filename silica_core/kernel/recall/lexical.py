@@ -15,7 +15,7 @@ import re
 import threading
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import orjson
 
@@ -312,6 +312,10 @@ class LexicalStore(DiskSynced):
         ranked = sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))
         return [(p, sc, matched[p]) for p, sc in ranked]
 
+    def within(self, allowed: Callable[[str], bool]) -> "ScopedStore":
+        """A read-only view whose statistics count only the keys `allowed` accepts."""
+        return ScopedStore(self, allowed)
+
     def _read_disk(self) -> dict[str, Any]:
         try:
             if self._path.is_file():
@@ -352,6 +356,85 @@ class LexicalStore(DiskSynced):
         store = cls(path)
         store._load()
         return store
+
+
+class ScopedStore:
+    """The read side of a LexicalStore restricted to an allow-list.
+
+    A scoped search must answer as a root holding only the allowed files, so
+    n, df, avgdl and the fuzzy vocabulary are all recomputed inside the scope;
+    filtering a full-store ranking afterwards would leave idf (and terms_absent,
+    and near) shaped by documents the caller may not see. The key set is fixed
+    when the view is made: a later upsert on the store is not seen, so build a
+    view per search. Formulas are copied from LexicalStore on purpose; a view of
+    the whole store must return what the store returns (tested)."""
+
+    def __init__(self, store: LexicalStore, allowed: Callable[[str], bool]):
+        self._store = store
+        # A list, in store order: the avgdl sum below must add in the order an
+        # equivalent standalone store would, or the floats differ in the last bit.
+        self._keys = [k for k in store._docs if allowed(k)]
+        self._key_set = set(self._keys)
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def paths(self) -> list[str]:
+        return list(self._keys)
+
+    def _postings_in_scope(self, term: str) -> dict[str, int]:
+        return {p: f for p, f in self._store._postings.get(term, {}).items()
+                if p in self._key_set}
+
+    def paths_with(self, term: str) -> list[str]:
+        return list(self._postings_in_scope(term))
+
+    def query_idf(self, terms: set[str]) -> dict[str, float]:
+        n = len(self._keys)
+        if not n:
+            return {}
+        out: dict[str, float] = {}
+        for t in terms:
+            df = len(self._postings_in_scope(t))
+            if df:
+                out[t] = math.log(1 + (n - df + 0.5) / (df + 0.5))
+        return out
+
+    def idf(self, terms: set[str]) -> dict[str, float | None]:
+        n = len(self._keys)
+        out: dict[str, float | None] = {}
+        for t in terms:
+            df = len(self._postings_in_scope(t))
+            out[t] = math.log(1 + (n - df + 0.5) / (df + 0.5)) if df else None
+        return out
+
+    def near(self, term: str, n: int = 3, cutoff: float = 0.8) -> list[str]:
+        import difflib
+
+        lo, hi = len(term) - 2, len(term) + 2
+        cands = [t for t, posting in self._store._postings.items()
+                 if lo <= len(t) <= hi and (t[:1] == term[:1] or t[1:2] == term[1:2])
+                 and any(p in self._key_set for p in posting)]
+        return difflib.get_close_matches(term, cands, n=n, cutoff=cutoff)
+
+    def bm25(self, query: str) -> list[tuple[str, float, set[str]]]:
+        n = len(self._keys)
+        if not n:
+            return []
+        lens = self._store._len
+        avgdl = sum(lens[k] for k in self._keys) / n
+        score: dict[str, float] = {}
+        matched: dict[str, set[str]] = {}
+        for term, w in self.idf(set(_tokens(query))).items():
+            if w is None:
+                continue
+            for path, f in self._postings_in_scope(term).items():
+                dl = lens[path] or 1
+                score[path] = score.get(path, 0.0) + w * (f * (_BM25_K1 + 1)) / (
+                    f + _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl))
+                matched.setdefault(path, set()).add(term)
+        ranked = sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))
+        return [(p, sc, matched[p]) for p, sc in ranked]
 
 
 _STORE_CACHE: dict[str, "LexicalStore"] = {}

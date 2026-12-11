@@ -1,0 +1,683 @@
+[
+ {
+  "candidates": 7,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction",
+     "memtable"
+    ],
+    "path": "a/one.md",
+    "score": 1.49
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction",
+     "memtable"
+    ],
+    "path": "a/long.md",
+    "score": 1.14
+   },
+   {
+    "coverage": 0.68,
+    "matched_terms": [
+     "memtable"
+    ],
+    "path": "a/two.md",
+    "score": 1.07
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction",
+     "memtable"
+    ],
+    "parts": 2,
+    "path": "b/orig.pdf",
+    "score": 0.94
+   },
+   {
+    "coverage": 0.32,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.48
+   }
+  ],
+  "hits": [
+   {
+    "coverage": 1.0,
+    "line": 1,
+    "matched_terms": [
+     "compaction",
+     "memtable"
+    ],
+    "path": "a/one.md",
+    "score": 1.24,
+    "section": "",
+    "version": "42ec9e947078",
+    "window": "memtable compaction leveled"
+   },
+   {
+    "coverage": 0.68,
+    "line": 1,
+    "matched_terms": [
+     "memtable"
+    ],
+    "path": "a/two.md",
+    "score": 0.95,
+    "section": "",
+    "version": "016e8a001370",
+    "window": "memtable flush"
+   },
+   {
+    "coverage": 1.0,
+    "line": 5,
+    "matched_terms": [
+     "compaction",
+     "memtable"
+    ],
+    "path": "a/conv2.md",
+    "score": 0.93,
+    "section": "Part two",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "version": "af4175ef4735",
+    "window": "# Part two\n\nmore compaction notes, memtable sizing\n"
+   },
+   {
+    "coverage": 0.68,
+    "line": 3,
+    "matched_terms": [
+     "memtable"
+    ],
+    "path": "a/long.md",
+    "score": 0.64,
+    "section": "Write path",
+    "version": "2ba0507b6446",
+    "window": "## Write path\n\nWrites land in a memtable before any flush.\n\n"
+   },
+   {
+    "coverage": 0.68,
+    "line": 11,
+    "matched_terms": [
+     "memtable"
+    ],
+    "path": "a/long.md",
+    "score": 0.55,
+    "section": "Flush",
+    "version": "2ba0507b6446",
+    "window": "## Flush\n\nA tiered flush writes the memtable out as one sorted run.\n"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "memtable compaction",
+  "root": "<root>",
+  "scope": {
+   "docs": 8,
+   "failed": 0,
+   "folder": "",
+   "unconverted": 4
+  },
+  "terms_absent": [],
+  "unseen": 0
+ },
+ {
+  "candidates": 2,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.48
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.47
+   }
+  ],
+  "hits": [
+   {
+    "coverage": 1.0,
+    "line": 1,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.36,
+    "section": "",
+    "version": "2669de051427",
+    "window": "compaction rossi tiered"
+   },
+   {
+    "coverage": 1.0,
+    "line": 7,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.28,
+    "section": "Tiering",
+    "version": "7659988c0cbf",
+    "window": "## Tiering\n\nTiered flush and tiered compaction, again and again.\n"
+   },
+   {
+    "coverage": 1.0,
+    "line": 3,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.26,
+    "section": "Rossi",
+    "version": "7659988c0cbf",
+    "window": "## Rossi\n\nThe rossi file holds the compaction schedule.\n\n"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "compaction",
+  "root": "<root>",
+  "scope": {
+   "docs": 3,
+   "failed": 0,
+   "folder": "b",
+   "unconverted": 2
+  },
+  "terms_absent": [],
+  "terms_absent_in_scope": [],
+  "unseen": 0
+ },
+ {
+  "candidates": 4,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 0.2,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/one.md",
+    "score": 0.48
+   },
+   {
+    "coverage": 0.2,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/long.md",
+    "score": 0.42
+   },
+   {
+    "coverage": 0.2,
+    "matched_terms": [
+     "compaction"
+    ],
+    "parts": 2,
+    "path": "b/orig.pdf",
+    "score": 0.3
+   }
+  ],
+  "hits": [
+   {
+    "coverage": 0.2,
+    "line": 7,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/long.md",
+    "score": 0.42,
+    "section": "Compaction",
+    "version": "2ba0507b6446",
+    "window": "## Compaction\n\nLeveled compaction merges sorted runs; tiered compaction trades read amplification for write amplification.\n\n"
+   },
+   {
+    "coverage": 0.2,
+    "line": 1,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/one.md",
+    "score": 0.42,
+    "section": "",
+    "version": "42ec9e947078",
+    "window": "memtable compaction leveled"
+   },
+   {
+    "coverage": 0.2,
+    "line": 5,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/conv.md",
+    "score": 0.33,
+    "section": "Part one",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "version": "6f6b1590afc7",
+    "window": "# Part one\n\ncompaction notes from the scanned report\n"
+   },
+   {
+    "coverage": 0.2,
+    "line": 5,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/conv2.md",
+    "score": 0.33,
+    "section": "Part two",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "version": "af4175ef4735",
+    "window": "# Part two\n\nmore compaction notes, memtable sizing\n"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "rossi compaction",
+  "root": "<root>",
+  "scope": {
+   "docs": 5,
+   "failed": 0,
+   "folder": "a",
+   "unconverted": 2
+  },
+  "terms_absent": [],
+  "terms_absent_in_scope": [
+   "rossi"
+  ],
+  "unseen": 0
+ },
+ {
+  "candidates": 6,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 0.56,
+    "matched_terms": [
+     "flush",
+     "rossi",
+     "tiered"
+    ],
+    "path": "b/long.md",
+    "score": 2.33
+   },
+   {
+    "coverage": 0.39,
+    "matched_terms": [
+     "rossi",
+     "tiered"
+    ],
+    "path": "b/three.md",
+    "score": 1.87
+   },
+   {
+    "coverage": 0.29,
+    "matched_terms": [
+     "flush",
+     "memtable"
+    ],
+    "path": "a/two.md",
+    "score": 1.45
+   },
+   {
+    "coverage": 0.46,
+    "matched_terms": [
+     "flush",
+     "memtable",
+     "tiered"
+    ],
+    "path": "a/long.md",
+    "score": 2.21
+   },
+   {
+    "coverage": 0.44,
+    "matched_terms": [
+     "memtable",
+     "sizing"
+    ],
+    "path": "a/conv2.md",
+    "score": 2.29
+   }
+  ],
+  "hits": [
+   {
+    "coverage": 0.29,
+    "line": 1,
+    "matched_terms": [
+     "flush",
+     "memtable"
+    ],
+    "path": "a/two.md",
+    "score": 2.23,
+    "section": "",
+    "version": "016e8a001370",
+    "window": "memtable flush"
+   },
+   {
+    "coverage": 0.39,
+    "line": 1,
+    "matched_terms": [
+     "rossi",
+     "tiered"
+    ],
+    "path": "b/three.md",
+    "score": 2.7,
+    "section": "",
+    "version": "2669de051427",
+    "window": "compaction rossi tiered"
+   },
+   {
+    "coverage": 0.46,
+    "line": 11,
+    "matched_terms": [
+     "flush",
+     "memtable",
+     "tiered"
+    ],
+    "path": "a/long.md",
+    "score": 2.4,
+    "section": "Flush",
+    "version": "2ba0507b6446",
+    "window": "## Flush\n\nA tiered flush writes the memtable out as one sorted run.\n"
+   },
+   {
+    "coverage": 0.29,
+    "line": 3,
+    "matched_terms": [
+     "flush",
+     "memtable"
+    ],
+    "path": "a/long.md",
+    "score": 1.49,
+    "section": "Write path",
+    "version": "2ba0507b6446",
+    "window": "## Write path\n\nWrites land in a memtable before any flush.\n\n"
+   },
+   {
+    "coverage": 0.44,
+    "line": 5,
+    "matched_terms": [
+     "memtable",
+     "sizing"
+    ],
+    "path": "a/conv2.md",
+    "score": 2.26,
+    "section": "Part two",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "version": "af4175ef4735",
+    "window": "# Part two\n\nmore compaction notes, memtable sizing\n"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "queries": [
+   "memtable sizing",
+   "rossi"
+  ],
+  "query": "tiered flush",
+  "root": "<root>",
+  "scope": {
+   "docs": 8,
+   "failed": 0,
+   "folder": "",
+   "unconverted": 4
+  },
+  "terms_absent": [],
+  "unseen": 1
+ },
+ {
+  "candidates": 4,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.48
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.47
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/long.md",
+    "score": 0.42
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/conv2.md",
+    "score": 0.3
+   }
+  ],
+  "excluded": 2,
+  "hits": [
+   {
+    "coverage": 1.0,
+    "line": 1,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.41,
+    "section": "",
+    "version": "2669de051427",
+    "window": "compaction rossi tiered"
+   },
+   {
+    "coverage": 1.0,
+    "line": 7,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/long.md",
+    "score": 0.4,
+    "section": "Compaction",
+    "version": "2ba0507b6446",
+    "window": "## Compaction\n\nLeveled compaction merges sorted runs; tiered compaction trades read amplification for write amplification.\n\n"
+   },
+   {
+    "coverage": 1.0,
+    "line": 7,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.34,
+    "section": "Tiering",
+    "version": "7659988c0cbf",
+    "window": "## Tiering\n\nTiered flush and tiered compaction, again and again.\n"
+   },
+   {
+    "coverage": 1.0,
+    "line": 5,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/conv2.md",
+    "score": 0.31,
+    "section": "Part two",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "version": "af4175ef4735",
+    "window": "# Part two\n\nmore compaction notes, memtable sizing\n"
+   },
+   {
+    "coverage": 1.0,
+    "line": 3,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/long.md",
+    "score": 0.31,
+    "section": "Rossi",
+    "version": "7659988c0cbf",
+    "window": "## Rossi\n\nThe rossi file holds the compaction schedule.\n\n"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "compaction",
+  "root": "<root>",
+  "scope": {
+   "docs": 8,
+   "failed": 0,
+   "folder": "",
+   "unconverted": 4
+  },
+  "terms_absent": [],
+  "unseen": 0
+ },
+ {
+  "candidates": 0,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [],
+  "hits": [],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "rosi",
+  "root": "<root>",
+  "scope": {
+   "docs": 8,
+   "failed": 0,
+   "folder": "",
+   "unconverted": 4
+  },
+  "terms_absent": [
+   "rosi"
+  ],
+  "terms_near": {
+   "rosi": [
+    "rossi"
+   ]
+  }
+ },
+ {
+  "candidates": 6,
+  "dense": {
+   "state": "off"
+  },
+  "documents": [
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/one.md",
+    "score": 0.48
+   },
+   {
+    "coverage": 1.0,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.48
+   }
+  ],
+  "hits": [
+   {
+    "coverage": 1.0,
+    "line": 1,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "a/one.md",
+    "score": 0.4,
+    "section": "",
+    "version": "42ec9e947078",
+    "window": "memtable compaction leveled"
+   },
+   {
+    "coverage": 1.0,
+    "line": 1,
+    "matched_terms": [
+     "compaction"
+    ],
+    "path": "b/three.md",
+    "score": 0.4,
+    "section": "",
+    "version": "2669de051427",
+    "window": "compaction rossi tiered"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 8,
+   "pending": 0,
+   "state": "ready"
+  },
+  "query": "compaction",
+  "root": "<root>",
+  "scope": {
+   "docs": 8,
+   "failed": 0,
+   "folder": "",
+   "unconverted": 4
+  },
+  "terms_absent": [],
+  "unseen": 4
+ }
+]

@@ -1,0 +1,832 @@
+[
+ {
+  "end": 1,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [],
+  "page_map": null,
+  "pages": null,
+  "path": "a/one.md",
+  "root": "<root>",
+  "source": null,
+  "source_state": null,
+  "start": 1,
+  "text": "memtable compaction leveled",
+  "truncated": false,
+  "version": "42ec9e947078"
+ },
+ {
+  "end": 10,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 1,
+    "title": "Long A"
+   },
+   {
+    "level": 2,
+    "line": 3,
+    "title": "Write path"
+   },
+   {
+    "level": 2,
+    "line": 7,
+    "title": "Compaction"
+   },
+   {
+    "level": 2,
+    "line": 11,
+    "title": "Flush"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "a/long.md",
+  "root": "<root>",
+  "source": null,
+  "source_state": null,
+  "start": 7,
+  "text": "## Compaction\n\nLeveled compaction merges sorted runs; tiered compaction trades read amplification for write amplification.\n",
+  "truncated": false,
+  "version": "2ba0507b6446"
+ },
+ {
+  "end": 5,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 1,
+    "title": "Long A"
+   },
+   {
+    "level": 2,
+    "line": 3,
+    "title": "Write path"
+   },
+   {
+    "level": 2,
+    "line": 7,
+    "title": "Compaction"
+   },
+   {
+    "level": 2,
+    "line": 11,
+    "title": "Flush"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "a/long.md",
+  "root": "<root>",
+  "source": null,
+  "source_state": null,
+  "start": 3,
+  "text": "## Write path\n\nWrites land in a memtable before any flush.",
+  "truncated": false,
+  "version": "2ba0507b6446"
+ },
+ {
+  "end": 7,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 5,
+    "title": "Part one"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "a/conv.md",
+  "root": "<root>",
+  "source": "b/orig.pdf",
+  "source_state": "stale",
+  "start": 1,
+  "text": "---\nsource_file: \"b/orig.pdf\"\nsource_sha256: abababababababababababababababababababababababababababababababab\n---\n# Part one\n\ncompaction notes from the scanned report",
+  "truncated": false,
+  "version": "6f6b1590afc7"
+ },
+ {
+  "end": 1,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [],
+  "page_map": null,
+  "pages": null,
+  "path": "b/three.md",
+  "root": "<root>",
+  "source": null,
+  "source_state": null,
+  "start": 1,
+  "text": "compaction rossi tiered",
+  "truncated": false,
+  "version": "2669de051427"
+ },
+ {
+  "error": {
+   "code": "not_found",
+   "hint": "b/nope.md is not a file under <root>"
+  }
+ },
+ {
+  "error": {
+   "code": "unconverted",
+   "hint": "unreadable: Failed to load document (PDFium: Data format error). in a/scan.pdf; run `silica-core import a/scan.pdf`"
+  }
+ },
+ {
+  "error": {
+   "code": "unconverted",
+   "hint": "no extracted text beside a/memo.docx; run `silica-core import a/memo.docx`"
+  }
+ },
+ {
+  "end": 7,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 5,
+    "title": "Memo"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "d/memo.md",
+  "root": "<root>",
+  "source": "d/memo.docx",
+  "source_state": "current",
+  "start": 1,
+  "text": "---\nsource_file: \"d/memo.docx\"\nsource_sha256: e9cd22387b03928cad2e1b0e1a4029580269f44a80c448702f567c2eed9898ac\n---\n# Memo\n\nthe extracted memo text",
+  "truncated": false,
+  "version": "737cf11611f7"
+ },
+ {
+  "end": 7,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 5,
+    "title": "Memo"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "d/memo.md",
+  "root": "<root>",
+  "source": "d/memo.docx",
+  "source_state": "current",
+  "start": 1,
+  "text": "---\nsource_file: \"d/memo.docx\"\nsource_sha256: e9cd22387b03928cad2e1b0e1a4029580269f44a80c448702f567c2eed9898ac\n---\n# Memo\n\nthe extracted memo text",
+  "truncated": false,
+  "version": "737cf11611f7"
+ },
+ {
+  "error": {
+   "code": "not_found",
+   "hint": "no heading matches 'nothing'"
+  },
+  "outline": [
+   {
+    "level": 1,
+    "line": 1,
+    "title": "Long A"
+   },
+   {
+    "level": 2,
+    "line": 3,
+    "title": "Write path"
+   },
+   {
+    "level": 2,
+    "line": 7,
+    "title": "Compaction"
+   },
+   {
+    "level": 2,
+    "line": 11,
+    "title": "Flush"
+   }
+  ]
+ },
+ {
+  "error": {
+   "code": "out_of_root",
+   "hint": "Path '../x.md' escapes the vault '<root>'"
+  }
+ },
+ {
+  "end": 8,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 6,
+    "title": "Annals"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "lib/annals.md",
+  "root": "<root>",
+  "source": "lib/annals.pdf",
+  "source_state": "stale",
+  "start": 1,
+  "text": "---\nsource_file: \"lib/annals.pdf\"\nsource_sha256: abababababababababababababababababababababababababababababababab\ndocument: true\n---\n# Annals\n\n- [[p1]]",
+  "truncated": false,
+  "version": "1c7ae4e682bb"
+ },
+ {
+  "end": 9,
+  "extract_path": null,
+  "next_start": null,
+  "outline": [
+   {
+    "level": 1,
+    "line": 5,
+    "title": "Part one"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "lib/annals/p1.md",
+  "root": "<root>",
+  "source": "lib/annals.pdf",
+  "source_state": "stale",
+  "start": 7,
+  "text": "<!-- p. 7 -->\nthe seventh page\n",
+  "truncated": false,
+  "version": "97aadf629557"
+ },
+ {
+  "error": {
+   "code": "not_found",
+   "hint": "no heading matches 'p. 9'"
+  },
+  "outline": [
+   {
+    "level": 1,
+    "line": 6,
+    "title": "Annals"
+   }
+  ]
+ },
+ {
+  "end": 4,
+  "extract_path": null,
+  "next_start": 5,
+  "outline": [
+   {
+    "level": 1,
+    "line": 1,
+    "title": "Long A"
+   },
+   {
+    "level": 2,
+    "line": 3,
+    "title": "Write path"
+   },
+   {
+    "level": 2,
+    "line": 7,
+    "title": "Compaction"
+   },
+   {
+    "level": 2,
+    "line": 11,
+    "title": "Flush"
+   }
+  ],
+  "page_map": null,
+  "pages": null,
+  "path": "a/long.md",
+  "root": "<root>",
+  "source": null,
+  "source_state": null,
+  "start": 1,
+  "text": "# Long A\n\n## Write path\n",
+  "truncated": true,
+  "version": "2ba0507b6446"
+ },
+ {
+  "error": {
+   "code": "changed",
+   "hint": "a/long.md is now version 2ba0507b6446"
+  },
+  "version": "2ba0507b6446"
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 6,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "bytes": 167,
+    "path": "a/conv.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 165,
+    "path": "a/conv2.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "path": "a/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "bytes": 262,
+    "path": "a/long.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 7,
+    "path": "a/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 27,
+    "path": "a/one.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 15,
+    "path": "a/scan.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 14,
+    "path": "a/two.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 156,
+    "path": "b/four.md",
+    "status": "changed"
+   },
+   {
+    "path": "b/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "bytes": 132,
+    "path": "b/long.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 8,
+    "path": "b/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 14,
+    "path": "b/orig.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 23,
+    "path": "b/three.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 13,
+    "path": "d/memo.docx",
+    "reason": "converted: d/memo.md",
+    "source_state": "current",
+    "status": "excluded"
+   },
+   {
+    "bytes": 147,
+    "path": "d/memo.md",
+    "source": "d/memo.docx",
+    "source_state": "current",
+    "status": "changed"
+   },
+   {
+    "bytes": 152,
+    "path": "lib/annals.md",
+    "source": "lib/annals.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 13,
+    "path": "lib/annals.pdf",
+    "reason": "converted: lib/annals.md",
+    "source_state": "stale",
+    "status": "excluded"
+   },
+   {
+    "bytes": 162,
+    "path": "lib/annals/p1.md",
+    "source": "lib/annals.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": null,
+  "root": "<root>",
+  "total": 19,
+  "truncated": false
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 6,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "path": "a/.hid/",
+    "reason": "hidden",
+    "status": "excluded"
+   },
+   {
+    "path": "a/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "path": "b/.hid/",
+    "reason": "hidden",
+    "status": "excluded"
+   },
+   {
+    "path": "b/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "bytes": 13,
+    "path": "d/memo.docx",
+    "reason": "converted: d/memo.md",
+    "source_state": "current",
+    "status": "excluded"
+   },
+   {
+    "bytes": 13,
+    "path": "lib/annals.pdf",
+    "reason": "converted: lib/annals.md",
+    "source_state": "stale",
+    "status": "excluded"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": null,
+  "root": "<root>",
+  "total": 6,
+  "truncated": false
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 6,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "bytes": 7,
+    "path": "a/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 8,
+    "path": "b/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": null,
+  "root": "<root>",
+  "total": 2,
+  "truncated": false
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 6,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "bytes": 167,
+    "path": "a/conv.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 165,
+    "path": "a/conv2.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "path": "a/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "bytes": 262,
+    "path": "a/long.md",
+    "status": "changed"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": "4",
+  "root": "<root>",
+  "total": 19,
+  "truncated": true
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 6,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "bytes": 7,
+    "path": "a/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 27,
+    "path": "a/one.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 15,
+    "path": "a/scan.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 14,
+    "path": "a/two.md",
+    "status": "changed"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": "8",
+  "root": "<root>",
+  "total": 19,
+  "truncated": true
+ },
+ {
+  "counts": {
+   "changed": 4,
+   "excluded": 2,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 1
+  },
+  "excluded_dirs": 1,
+  "files": [
+   {
+    "bytes": 156,
+    "path": "b/four.md",
+    "status": "changed"
+   },
+   {
+    "path": "b/ign.md",
+    "reason": "ignore rule",
+    "status": "excluded"
+   },
+   {
+    "bytes": 132,
+    "path": "b/long.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 8,
+    "path": "b/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 14,
+    "path": "b/orig.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 23,
+    "path": "b/three.md",
+    "status": "changed"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": null,
+  "root": "<root>",
+  "total": 6,
+  "truncated": false
+ },
+ {
+  "error": {
+   "code": "not_found",
+   "hint": "zz is not a folder under <root>"
+  }
+ },
+ {
+  "error": {
+   "code": "out_of_root",
+   "hint": "Path '../x' escapes the vault '<root>'"
+  }
+ },
+ {
+  "error": {
+   "code": "bad_argument",
+   "hint": "cursor must be the next_cursor of a previous reply"
+  }
+ },
+ {
+  "counts": {
+   "changed": 13,
+   "excluded": 2,
+   "failed": 0,
+   "indexed": 0,
+   "unconverted": 2
+  },
+  "excluded_dirs": 2,
+  "files": [
+   {
+    "bytes": 167,
+    "path": "a/conv.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 165,
+    "path": "a/conv2.md",
+    "source": "b/orig.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 262,
+    "path": "a/long.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 7,
+    "path": "a/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 27,
+    "path": "a/one.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 15,
+    "path": "a/scan.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 14,
+    "path": "a/two.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 156,
+    "path": "b/four.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 132,
+    "path": "b/long.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 8,
+    "path": "b/memo.docx",
+    "reason": "no extracted .md beside it",
+    "status": "unconverted"
+   },
+   {
+    "bytes": 14,
+    "path": "b/orig.pdf",
+    "status": "changed"
+   },
+   {
+    "bytes": 23,
+    "path": "b/three.md",
+    "status": "changed"
+   },
+   {
+    "bytes": 13,
+    "path": "d/memo.docx",
+    "reason": "converted: d/memo.md",
+    "source_state": "current",
+    "status": "excluded"
+   },
+   {
+    "bytes": 147,
+    "path": "d/memo.md",
+    "source": "d/memo.docx",
+    "source_state": "current",
+    "status": "changed"
+   },
+   {
+    "bytes": 152,
+    "path": "lib/annals.md",
+    "source": "lib/annals.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   },
+   {
+    "bytes": 13,
+    "path": "lib/annals.pdf",
+    "reason": "converted: lib/annals.md",
+    "source_state": "stale",
+    "status": "excluded"
+   },
+   {
+    "bytes": 162,
+    "path": "lib/annals/p1.md",
+    "source": "lib/annals.pdf",
+    "source_state": "stale",
+    "status": "changed"
+   }
+  ],
+  "index": {
+   "built_at": "<built_at>",
+   "docs": 0,
+   "state": "cold"
+  },
+  "next_cursor": null,
+  "root": "<root>",
+  "total": 17,
+  "truncated": false
+ },
+ {
+  "error": {
+   "code": "bad_argument",
+   "hint": "since must be ISO 8601 (2026-11-04 or 2026-11-04T09:30), not 'no'"
+  }
+ }
+]

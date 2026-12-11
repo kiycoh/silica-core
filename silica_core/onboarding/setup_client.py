@@ -288,8 +288,10 @@ RECIPES = {
         "  from langchain_mcp_adapters.client import MultiServerMCPClient",
         "  client = MultiServerMCPClient({'silica': {",
         "      'command': 'uvx', 'args': ['--from', 'silica-core[mcp,dense]', 'silica-core', 'mcp', '--retrieval', 'local-hybrid']}})",
-        "or skip MCP and call the library directly:",
-        "  from silica_core.core import search, read   # same payloads, no subprocess",
+        "or skip MCP and call the library directly (same payloads, no subprocess):",
+        "  from silica_core import Engine",
+        "  eng = Engine('path/to/folder')",
+        "  eng.search('query', k=5); eng.read('notes/a.md', section='Section')",
     ),
     "generic": (
         "Any other MCP client (Void, Jan, Factory Droid) —",

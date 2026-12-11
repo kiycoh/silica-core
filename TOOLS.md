@@ -468,11 +468,56 @@ beyond the built-in PDF text layer.
   starts from), `unreadable(folder)` (the `failed` and `unconverted` rows
   alone, without reading every note's head as a listing does) and
   `version_of(path)` (the `version` a read would serve, or None), so it
-  never reaches for a private name
+  never reaches for a private name; for a library with settings and an
+  allow-list, `from silica_core import Engine` (Library, below)
 - CLI: `silica-core files|search|read|code-pack|write-note ... --json`
 - MCP: `silica-core mcp --vault DIR` exposes exactly these five
 - `silica-core repl`: the optional reference harness, an agent loop over the same
   tools with an OpenAI-compatible model; the only surface that needs a model
+
+## Library
+
+`Engine(root, settings=None, *, pdf_reader=None, index="lexical")` serves
+one root. `search`, `read` and `files` return the payloads of the tools above;
+`walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
+`failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
+would serve (or None), `document_text(path)` the text the index reads with a
+PDF's page map, and `build_index`, `index_inventory` and `index_stamp` what
+the index holds. Those three take no `within` and answer for the whole root
+(`index_inventory` names every path in it): they are the host's own, never
+to be handed to a scoped consumer. `settings` is an `EngineSettings` (the embedder, the code
+lane, the stale budget); `EngineSettings.from_env()` gives the values `CONFIG`
+holds now (the environment's, unless something wrote it since), and `configure(**changes)` applies a change without a restart.
+
+- One Engine per process. Constructing one retires the previous, whose every
+  call then raises `EngineRetired`. While `build_index` runs, a change of
+  embedder, index or PDF reader (`configure`, or a new Engine with other
+  values) raises `EngineBusy`; a new Engine with the same three is allowed,
+  and the running build keeps its own root and code lane.
+- `pdf_reader` replaces PDFium: a callable from a PDF's path to one text body
+  per page, with a `name` that tags the extraction cache. It raises
+  `PdfReaderError` with a message safe to show. PDFium's own cache stays the
+  bare page list, which silica-core 0.13 and 0.14 sharing the root and
+  `SILICA_HOME` read; a reader's tagged map is one they cannot read.
+
+### `within`, the allow-list
+
+Every method that serves content takes `within`, a list of root-relative
+folders or files; the three index methods take none.
+
+- `None` is the whole root; `[]` admits nothing. An entry that means the
+  whole root (`""`, `"/"`, `"."`) or leaves it (`/etc`, `..`) raises
+  `ValueError`, and a bare string raises `TypeError`, both before any work.
+- Matching is exact: case is kept and `.md` is never stripped. A folder entry
+  admits everything under it.
+- A file outside the list reads as one that does not exist: `read` answers
+  `not_found` in a missing file's words, `version_of` None, `document_text`
+  `FileNotFoundError`. A link is admitted only when both its own path and its
+  target's are.
+- Statistics are scoped too: a scoped reply's scores, `coverage`, counts,
+  `terms_absent`, `terms_near` and `unseen` are computed over the listed files
+  alone, as a root holding only them would compute them. A field that cannot
+  be scoped is left out. The limits accepted today are in `Engine`'s docstring.
 
 ## Acceptance
 

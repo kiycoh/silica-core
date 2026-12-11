@@ -26,6 +26,20 @@ VAULT_PINNED = bool(_os.environ.get("SILICA_VAULT", "").strip())
 # accepting an edit it cannot make stick.
 SHELL_ENV = frozenset(_os.environ)
 
+_ENGINE_NAMES = frozenset({"DocumentText", "Engine", "EngineBusy", "EngineRetired", "EngineSettings",
+                           "PdfReader", "PdfReaderError"})
+
+
+def __getattr__(name: str):
+    # Lazy: an eager import would load the retrieval core, pydantic and the .env
+    # files on every `import silica_core`, `silica_core.config`'s own included.
+    if name in _ENGINE_NAMES:
+        from silica_core import engine
+
+        return getattr(engine, name)
+    raise AttributeError(f"module 'silica_core' has no attribute {name!r}")
+
+
 try:
     # Written by setuptools-scm at build/install time (gitignored).
     from ._version import version as __version__

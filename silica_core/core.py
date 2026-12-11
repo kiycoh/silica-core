@@ -6,6 +6,7 @@ code_pack, write_note. The CLI and the MCP server wrap these. Nothing here
 calls a model; the root is the folder Silica was started in (or --vault)."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import math
@@ -19,7 +20,7 @@ import time
 import zlib
 from collections import Counter, OrderedDict
 from pathlib import Path
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, NamedTuple, Protocol
 
 import orjson
 import yaml
@@ -112,9 +113,10 @@ def _root() -> Path:
     global _ROOT
     pinned = _paths.pinned_vault()  # a build's own, while it runs (paths.pinned)
     key = (pinned if pinned is not None else CONFIG.vault_path) or os.getcwd()
-    if _ROOT is None or _ROOT[0] != key:
-        _ROOT = (key, Path(key).resolve())
-    return _ROOT[1]
+    root = _ROOT  # read once: a thread pinned to another root may replace the slot meanwhile
+    if root is None or root[0] != key:
+        root = _ROOT = (key, Path(key).resolve())
+    return root[1]
 
 
 def _version(text: str) -> str:
@@ -125,8 +127,37 @@ def _error(code: str, hint: str, **extra: Any) -> dict:
     return {"error": {"code": code, "hint": hint}, **extra}
 
 
+class _Pin(NamedTuple):
+    index_code: bool
+    index: str
+    pdf_reader: PdfReader | None  # None is PDFium
+
+
+# The code lane, index name and PDF reader per thread while an Engine call runs,
+# as `paths.pinned` holds the root: a vault switch mid-call (a search's inline
+# refresh is a build) would otherwise finish the call on the next Engine's
+# store, reader and cutting rule. Unset, the module globals and CONFIG decide.
+_ENGINE_PIN = threading.local()
+
+
+@contextlib.contextmanager
+def _pinned_engine(pin: _Pin):
+    before = getattr(_ENGINE_PIN, "pin", None)
+    _ENGINE_PIN.pin = pin
+    try:
+        yield
+    finally:
+        _ENGINE_PIN.pin = before
+
+
+def _index_name() -> str:
+    pin = getattr(_ENGINE_PIN, "pin", None)
+    return INDEX if pin is None else pin.index
+
+
 def _is_code(rel: str) -> bool:
-    if not CONFIG.index_code:
+    pin = getattr(_ENGINE_PIN, "pin", None)
+    if not (CONFIG.index_code if pin is None else pin.index_code):
         return False
     name = rel.rsplit("/", 1)[-1]
     suffix = name[name.rfind("."):].lower() if "." in name else ""
@@ -138,7 +169,86 @@ def _split_key(key: str) -> tuple[str, int | None]:
     A code file is indexed one unit per symbol, each its own document to
     the store, so BM25 ranks units directly and idf is over units."""
     rel, sep, off = key.rpartition("#")
-    return (rel, int(off)) if sep and rel and off.isdigit() else (key, None)
+    # ASCII only: str.isdigit also accepts "²" and "①", which int() refuses, and a
+    # file named `a/odd#²` would raise ValueError, the signal of a bad `within` entry
+    return (rel, int(off)) if sep and rel and off.isascii() and off.isdigit() else (key, None)
+
+
+def _admission(within: list[str] | None, units: bool = False) -> Callable[[str], bool] | None:
+    """The predicate every reading function tests a path with, None for no
+    allow-list. A path is admitted only when both its own root-relative form
+    and the one its symlinks resolve to are, and a link that leaves the root
+    is admitted by nothing: `a/link.md` inside the list pointing at `b/x.md`
+    would otherwise serve, list and rank a file the list does not name.
+    `units` is for the store's keys, where `file#120` is a code unit of `file`
+    only when the code indexer splits that file; a filesystem path is matched
+    as it is. Built once per call, so an entry that means the whole root
+    raises before any work."""
+    if within is None:
+        return None
+    lexical = _paths.within_matcher(within, unit_files=_is_code if units else None)
+    root = _root()
+    root_real = os.path.realpath(root)
+
+    def admitted(key: str) -> bool:
+        if not lexical(key):
+            return False
+        path = key.rstrip("/")
+        stem, offset = _split_key(path)
+        if units and offset is not None and _is_code(stem):
+            path = stem
+        real = os.path.realpath(root / path)
+        if not real.startswith(root_real + os.sep):
+            return False
+        return lexical(real[len(root_real) + 1:].replace(os.sep, "/"))
+
+    return admitted
+
+
+def _lexical_rel_in_root(path: str) -> str | None:
+    """`path` normalised without resolving links, when it stays inside the
+    root: what a path that `_rel` refused only because a link leaves the root
+    is called under an allow-list, where it must read as a file that is not
+    there rather than as one that is somewhere else."""
+    root = _root()
+    candidate = Path(path.replace("\\", "/"))
+    try:
+        rel = Path(os.path.normpath(candidate if candidate.is_absolute() else root / candidate)).relative_to(root)
+    except ValueError:
+        return None
+    return rel.as_posix() if str(rel) != "." else None
+
+
+def _escape_error(path: str, refused: ValueError, allowed: Callable[[str], bool] | None, noun: str) -> dict:
+    """The reply to a path `_rel` refused. Under an allow-list a path that
+    stays inside the root and is refused only because a link leaves it reads
+    as `not_found`, in a missing path's words: `out_of_root` would tell a
+    link out of the root from a name that is not there, and the list may not
+    admit the folder the link sits in. A path that escapes by its own `..`
+    names nothing of the root and keeps its error."""
+    if allowed is not None and (inside := _lexical_rel_in_root(path)):
+        return _error("not_found", f"{inside} is not {noun} under {_root()}")
+    return _error("out_of_root", str(refused))
+
+
+def _missing_name(asked: str, rel: str, allowed: Callable[[str], bool] | None) -> str:
+    """What a `not_found` hint calls a file. Under an allow-list, the path as
+    asked, normalised without resolving links, as `_escape_error` names it:
+    `rel` is what `_rel` resolved, and `a/linkdir/../x.md` with `a/linkdir`
+    a link to `b/deep` resolves to `b/x.md`, a name in a folder the list
+    does not admit. Unscoped, `rel`, as before the list existed."""
+    return (_lexical_rel_in_root(asked) or rel) if allowed is not None else rel
+
+
+def _sidecar_of(full: Path, allowed: Callable[[str], bool] | None = None) -> Path | None:
+    """The `.md` beside a binary document, when it is a file and the allow-list
+    admits it. One rule for every site: a sidecar outside the list is not
+    beside the file, as in a root without it, so it can neither serve the
+    file's text nor change the status or the count of the file."""
+    sidecar = full.with_suffix(".md")
+    if sidecar.is_file() and (allowed is None or allowed(sidecar.relative_to(_root()).as_posix())):
+        return sidecar
+    return None
 
 
 def _rel(path: str) -> str:
@@ -192,7 +302,8 @@ def _sha256_of(full: Path) -> str:
     return _sha_cache[key]
 
 
-def _conversion_of(md_full: Path, text: str) -> tuple[str | None, str | None]:
+def _conversion_of(md_full: Path, text: str,
+                   allowed: Callable[[str], bool] | None = None) -> tuple[str | None, str | None]:
     """(root-relative original, source_state) for a `.md` a conversion wrote,
     (None, None) for any other note. Search returns the note's path, not the
     PDF's, so the freshness check has to start from the note: the original is
@@ -217,6 +328,8 @@ def _conversion_of(md_full: Path, text: str) -> tuple[str | None, str | None]:
             rel = _rel(str(cand))
         except ValueError:
             continue
+        if allowed is not None and not allowed(rel):
+            continue  # outside an allow-list: never stat or hash it, as if absent
         if (root / rel).is_file():
             return rel, _source_state(root / rel, text)
     return None, "unverifiable"
@@ -236,10 +349,75 @@ def _extract_cache(rel: str) -> Path:
     return _paths.index_dir() / "extract" / f"{hashlib.sha1(rel.encode()).hexdigest()}.txt"
 
 
+class PdfReaderError(Exception):
+    """What a PDF reader raises for a file it refuses (encrypted, damaged, not
+    a PDF), with a message safe to show: it reaches a reply as `unreadable:
+    <message>`. Any other exception reaches it by its type's name only."""
+
+
+class PdfReader(Protocol):
+    """Turns a PDF into one text body per page. `name` (e.g. `ocr/2`)
+    tags the extraction cache: change it whenever the reader's output
+    changes, so text an earlier reader extracted is read again, never served."""
+    name: str
+
+    def __call__(self, full: Path) -> list[str]: ...
+
+
+class _Pdfium:
+    """The text layer as PDFium hands it over: the reader when none is installed.
+
+    ponytail: no OCR, no column reordering, no table reconstruction. A scan
+    carries no text layer, stays `unconverted`, and `silica-core import`
+    (mineru, docling) is the upgrade path."""
+    name = "pdfium/1"
+
+    def __call__(self, full: Path) -> list[str]:
+        try:
+            import pypdfium2 as pdfium
+            pdf = pdfium.PdfDocument(str(full))
+            try:
+                bodies = []
+                for i in range(len(pdf)):
+                    page = pdf[i]
+                    textpage = page.get_textpage()
+                    try:
+                        bodies.append(textpage.get_text_range().strip())
+                    finally:
+                        textpage.close()
+                        page.close()
+            finally:
+                pdf.close()
+        except Exception as e:
+            # Every failure is shown in PDFium's own words, as silica-core 0.14 showed them (a
+            # golden pins one); a file that vanishes before the read is the one whose words carry its path.
+            raise PdfReaderError(str(e)) from e
+        return bodies
+
+
+_PDFIUM = _Pdfium()
+# The live Engine's reader, for a call that carries no pin of its own (_ENGINE_PIN); None is PDFium.
+_PDF_READER: PdfReader | None = None
+
+
 def _pdf_text(rel: str, full: Path) -> tuple[str, list[dict], str]:
     """A PDF's own text layer, the page map, and the reason the layer is empty
     when it is. Cached beside the index (`.txt` with the text, `.json` with the
-    map) and re-extracted whenever the PDF is newer than the cache.
+    map) and re-extracted whenever the PDF is newer than the cache, another
+    reader wrote the map, or the text beside it is not the text it maps.
+
+    PDFium's map is the bare page list, the shape silica-core 0.13 and 0.14
+    read as theirs: those versions run beside this one on the same root and
+    SILICA_HOME (the plugin next to a host), and a map in any other shape
+    fails their read of the PDF and every search ranking it until the PDF
+    changes. A host's reader writes `{"reader", "pages", "sha256"}`, its name
+    and the SHA-256 of the text it maps. The two files are replaced one at a
+    time and processes with different readers share the folder
+    (`_sections_of`), so a crash between the two writes or a race between two
+    readers can pair one reader's map with another's text: the hash refuses
+    such a pair under a host reader's map. A bare list carries no hash, so
+    PDFium's map over a host reader's text is served as PDFium's, the
+    exposure 0.14 has.
 
     The page is the section: search ranks pages, `silica_read` serves one by
     `p. N`, `page_map` carries a slice back to its pages. The map is kept
@@ -247,39 +425,37 @@ def _pdf_text(rel: str, full: Path) -> tuple[str, list[dict], str]:
     the pages of any paper that prints markdown (olmOCR does), and a form feed
     is a line boundary to `str.splitlines`, which would shift every line
     number the tool reports.
-
-    ponytail: the text layer as PDFium hands it over — no OCR, no column
-    reordering, no table reconstruction. A scan carries no text layer, stays
-    `unconverted`, and `silica-core import` (mineru, docling) is the upgrade path.
     """
+    pin = getattr(_ENGINE_PIN, "pin", None)
+    reader = (_PDF_READER if pin is None else pin.pdf_reader) or _PDFIUM
     cache = _extract_cache(rel)
     pages_file = cache.with_suffix(".json")
     try:
         if cache.stat().st_mtime >= full.stat().st_mtime:
-            text = cache.read_text(encoding="utf-8", errors="replace")
-            return text, orjson.loads(pages_file.read_bytes()), "" if text else "no text layer"
+            saved = orjson.loads(pages_file.read_bytes())
+            raw = cache.read_bytes()
+            if isinstance(saved, list):
+                # PDFium's, which has no hash to check (the docstring says why it is written bare)
+                saved = {"reader": _PDFIUM.name, "pages": saved, "sha256": hashlib.sha256(raw).hexdigest()}
+            elif isinstance(saved, dict) and "sha256" not in saved:
+                # a map tagged with its reader before the hash existed (a host's reader wrote
+                # {"reader", "pages"}): served for that reader as the bare list is for
+                # PDFium's, so an upgrade does not re-extract; a map that carries a hash must match
+                saved = {**saved, "sha256": hashlib.sha256(raw).hexdigest()}
+            if (isinstance(saved, dict) and saved.get("reader") == reader.name
+                    and isinstance(saved.get("pages"), list)
+                    and saved.get("sha256") == hashlib.sha256(raw).hexdigest()):
+                text = raw.decode("utf-8", errors="replace")
+                return text, saved["pages"], "" if text else "no text layer"
     except (OSError, ValueError):
-        pass
+        pass  # no extraction yet: the read below writes it
     try:
-        import pypdfium2 as pdfium
-    except ImportError:  # pragma: no cover - a base dependency
-        return "", [], "pypdfium2 not installed"
-    try:
-        pdf = pdfium.PdfDocument(str(full))
-        try:
-            bodies = []
-            for i in range(len(pdf)):
-                page = pdf[i]
-                textpage = page.get_textpage()
-                try:
-                    bodies.append(textpage.get_text_range().strip())
-                finally:
-                    textpage.close()
-                    page.close()
-        finally:
-            pdf.close()
-    except Exception as e:  # encrypted, truncated, not a PDF: a status, not a crash
+        bodies = reader(full)
+    except PdfReaderError as e:
         return "", [], f"unreadable: {e}"
+    except Exception as e:  # one file a reader fails on is listed `unconverted`, not a build that stops
+        # by type only: an installed reader's message can carry a path
+        return "", [], f"unreadable: {type(e).__name__}"
     parts: list[str] = []
     pages: list[dict] = []
     line, offset = 1, 0
@@ -291,9 +467,42 @@ def _pdf_text(rel: str, full: Path) -> tuple[str, list[dict], str]:
         offset += len(chunk)
     text = "".join(parts) if any(bodies) else ""
     cache.parent.mkdir(parents=True, exist_ok=True)
-    _paths.atomic_write_bytes(cache, text.encode("utf-8"))
-    _paths.atomic_write_bytes(pages_file, orjson.dumps(pages if text else []))
+    raw = text.encode("utf-8")
+    _paths.atomic_write_bytes(cache, raw)
+    mapped = pages if text else []
+    _paths.atomic_write_bytes(pages_file, orjson.dumps(
+        mapped if reader is _PDFIUM else {"reader": reader.name, "pages": mapped,
+                                          "sha256": hashlib.sha256(raw).hexdigest()}))
     return text, (pages if text else []), "" if text else "no text layer"
+
+
+class DocumentText(NamedTuple):
+    text: str
+    pages: list[dict]  # a PDF's page map, [] for a note
+    reason: str  # why `text` is empty, "" when it is not
+
+
+def _document_text(rel: str, within: list[str] | None = None) -> DocumentText:
+    """What the index reads for one file, with a PDF's page map: its text
+    layer from the extraction cache, or a note's text with no pages. Outside
+    the allow-list `within` it raises the `FileNotFoundError` a missing file
+    raises, in the same words, so a caller cannot tell the two apart."""
+    allowed = _admission(within)
+    root = _root()
+    asked = rel
+    try:
+        rel = _rel(rel)
+    except ValueError:
+        # a link out of the root, under a list, is a file that is not there (_escape_error)
+        if allowed is None or not (inside := _lexical_rel_in_root(rel)):
+            raise
+        raise FileNotFoundError(f"{inside} is not a file under {root}") from None
+    full = root / rel
+    if (allowed is not None and not allowed(rel)) or not full.is_file():
+        raise FileNotFoundError(f"{_missing_name(asked, rel, allowed)} is not a file under {root}")
+    if full.suffix.lower() == ".pdf":
+        return DocumentText(*_pdf_text(rel, full))
+    return DocumentText(_read(full), [], "")
 
 
 def _doc_text(rel: str) -> str:
@@ -430,12 +639,19 @@ def _failures() -> dict[str, str]:
         return {}
 
 
-def _walk(base: Path | None = None):
+def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
     """(rel, Path) for every regular file under the root, plus what the walk
     did not enter or list as (rel + "/", None) for a directory and (rel, None)
     for a file: hidden names, NOISE_DIRS, and `.silicaignore`, on files and
     directories alike. String paths and one relpath per directory: pathlib
-    per file was 5 s of a 3 s search over 5k files (profiled 2026-09-09)."""
+    per file was 5 s of a 3 s search over 5k files (profiled 2026-09-09).
+
+    Under an allow-list nothing outside it is yielded, so no caller can name,
+    count or stat it. The walk still enters every folder: pruning needs the
+    list's entries, which the matcher does not expose, and the walk is the
+    cost every search already pays (0.032 s on 3,202 files, 2026-11-04).
+    shortcut: reopen at a list of a few files over a root of 100k documents,
+    by pruning the folders no entry can reach."""
     root = _root()
     root_s = str(root)
     skip = _paths.ignore_path_matcher(root)
@@ -446,7 +662,8 @@ def _walk(base: Path | None = None):
         for d in sorted(dirnames):
             rel = prefix + d
             if d.startswith(".") or skip(rel):
-                yield rel + "/", None
+                if allowed is None or allowed(rel + "/"):
+                    yield rel + "/", None
             else:
                 keep.append(d)
         dirnames[:] = keep
@@ -454,7 +671,8 @@ def _walk(base: Path | None = None):
             if name.startswith("."):
                 continue
             rel = prefix + name
-            yield rel, (None if skip(rel) else Path(dirpath, name))
+            if allowed is None or allowed(rel):
+                yield rel, (None if skip(rel) else Path(dirpath, name))
 
 
 def _notes() -> dict[str, float]:
@@ -465,7 +683,8 @@ def _notes() -> dict[str, float]:
     return _inventory()[0]
 
 
-def _inventory(base: Path | None = None) -> tuple[dict[str, float], list[str]]:
+def _inventory(base: Path | None = None,
+               allowed: Callable[[str], bool] | None = None) -> tuple[dict[str, float], list[str]]:
     """`_notes()` and, from the same walk, the documents the index holds no
     text for because nothing extracted it: an office file, an e-book, a
     recording with no `.md` beside it, which `silica_files` calls
@@ -476,15 +695,18 @@ def _inventory(base: Path | None = None) -> tuple[dict[str, float], list[str]]:
 
     out: dict[str, float] = {}
     unextracted: list[str] = []
-    for rel, full in _walk(base):
+    for rel, full in _walk(base, allowed):
         if full is None:
             continue
         suffix = full.suffix.lower()
-        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and not full.with_suffix(".md").is_file()):
+        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(full, allowed) is None):
             try:
                 out[rel] = full.stat().st_mtime
             except OSError:
                 continue
+            if allowed is not None and suffix == ".pdf" and full.with_suffix(".md").is_file() \
+                    and not _pdf_text(rel, full)[0]:
+                unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
         elif _is_code(rel):
             try:
                 st = full.stat()
@@ -493,54 +715,82 @@ def _inventory(base: Path | None = None) -> tuple[dict[str, float], list[str]]:
             if st.st_size <= _CODE_MAX_BYTES:
                 out[rel] = st.st_mtime
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS and suffix != ".pdf" \
-                and not full.with_suffix(".md").is_file():
+                and _sidecar_of(full, allowed) is None:
             unextracted.append(rel)
     return dict(sorted(out.items())), unextracted
 
 
-def walk(folder: str = ""):
+def walk(folder: str = "", within: list[str] | None = None):
     """(root-relative path, Path) for every file under `folder` (the whole
     root when empty) that the index's walk enters, and (path, None) for what
     it does not: a hidden name, a noise folder, a `.silicaignore` rule. The
     walk every tool here starts from, public for a harness that lists files
     on its own terms (silica-agent's changes since a time) instead of
     reaching for the private one. A folder outside the root raises
-    ValueError, as every root-relative path here does."""
-    base = _root() / _rel(folder) if folder.strip() else None
-    return _walk(base)
+    ValueError, as every root-relative path here does. With `within`, an
+    allow-list of root-relative folders or files, only what it admits is
+    yielded: the rest reads as absent."""
+    allowed = _admission(within)
+    try:
+        base = _root() / _rel(folder) if folder.strip() else None
+    except ValueError:
+        if allowed is not None and _lexical_rel_in_root(folder):
+            return iter(())  # a link out of the root under a list: a folder that is not there
+        raise
+    return _walk(base, allowed)
 
 
-def unreadable(folder: str = "") -> dict:
+def _folder_is_hidden(base: Path, scope: str, allowed: Callable[[str], bool] | None) -> bool:
+    """A folder under an allow-list that holds nothing the list admits and is
+    not itself admitted: it must read as a folder that is not there, or
+    asking for `clients/rossi` would tell an empty folder from a missing one.
+    The root always exists."""
+    return allowed is not None and bool(scope) and not allowed(scope + "/") \
+        and next(iter(_walk(base, allowed)), None) is None
+
+
+def unreadable(folder: str = "", within: list[str] | None = None) -> dict:
     """The files under `folder` whose text the index does not hold, with the
     rows `silica_files` gives them: `failed` (the read failed) and
     `unconverted` (a PDF with no text layer, or another document with no
     `.md` extracted beside it), each with its `reason`. A relevant document
     among them never ranks, so a harness that reports its own searches names
     them beside a miss; this classifies those two statuses alone, without
-    reading every note's head the way a full listing does."""
+    reading every note's head the way a full listing does. With `within`,
+    only the files the allow-list admits are named or counted."""
+    allowed = _admission(within)
     try:
         scope = _rel(folder) if folder.strip() else ""
     except ValueError as e:
-        return _error("out_of_root", str(e))
+        return _escape_error(folder, e, allowed, "a folder")
     base = _root() / scope if scope else None
-    if base is not None and not base.is_dir():
+    if base is not None and (not base.is_dir() or _folder_is_hidden(base, scope, allowed)):
         return _error("not_found", f"{scope} is not a folder under {_root()}")
-    rows = _unread_rows(scope, _inventory(base)[1])
+    rows = _unread_rows(scope, _inventory(base, allowed)[1], allowed)
     return {"root": str(_root()), "folder": scope, "files": rows,
             "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("failed", "unconverted")}}
 
 
-def _unread_rows(scope: str, unextracted: list[str]) -> list[dict]:
+def _unread_rows(scope: str, unextracted: list[str],
+                 allowed: Callable[[str], bool] | None = None) -> list[dict]:
     """Failed and unconverted files under `scope`, failed first, then by
-    path: what a search under that folder could not rank."""
+    path: what a search under that folder could not rank. The failures and
+    the skipped files are the whole root's records, so an allow-list filters
+    them here, before a path or a reason is read out of them."""
+    def visible(p: str) -> bool:
+        return _paths.in_folder(p, scope) and (allowed is None or allowed(p))
+
     failed = _failures()
     rows = [{"path": p, "status": "failed", "reason": failed[p]}
-            for p in sorted(failed) if _paths.in_folder(p, scope)]
+            for p in sorted(failed) if visible(p)]
     skipped = _load_meta().get("no_text", {})
     unconverted = [(p, skipped[p].get("reason") or "no text layer") for p in skipped if p not in failed]
-    unconverted += [(p, _NO_SIDECAR) for p in unextracted if p not in failed]
+    # a PDF is here only when its sidecar is outside an allow-list: its reason is its own text layer's
+    # `skipped` first: an index built before a sidecar appeared outside the list already names the PDF
+    unconverted += [(p, _pdf_text(p, _root() / p)[2] if p.lower().endswith(".pdf") else _NO_SIDECAR)
+                    for p in unextracted if p not in failed and p not in skipped]
     rows += [{"path": p, "status": "unconverted", "reason": why}
-             for p, why in sorted(unconverted) if _paths.in_folder(p, scope)]
+             for p, why in sorted(unconverted) if visible(p)]
     return rows
 
 
@@ -564,7 +814,7 @@ def index_state(meta: dict | None = None, live: dict[str, float] | None = None) 
     changed or new since their stamp, and stamped documents gone from disk.
     `live` is `_notes()` when the caller already walked."""
     meta = meta or _load_meta()
-    if not _paths.index_file(INDEX).is_file() or not meta.get("built_at"):
+    if not _paths.index_file(_index_name()).is_file() or not meta.get("built_at"):
         return {"state": "cold", "docs": 0, "built_at": None}
     live = _notes() if live is None else live
     stamps = meta.get("stamps", {})
@@ -610,7 +860,9 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
     `stage` "index" then "vectors": a library's first build is minutes of
     reading and hours of embedding, and an app showing it needs both. The
     build stays on the root it started on (paths.pinned) when CONFIG moves."""
-    with _paths.pinned(CONFIG.vault_path or ""), \
+    # A caller's pin wins (Engine.build_index): CONFIG may already name the next Engine's root here.
+    pinned = _paths.pinned_vault()
+    with _paths.pinned(pinned if pinned is not None else CONFIG.vault_path or ""), \
             _paths.index_lock(_paths.index_dir() / "build", blocking=wait) as held:
         if not held:
             state = index_state(live=live)
@@ -790,7 +1042,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {},
                 "tokenizer": TOKENIZER_VERSION}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
-        store = get_store(INDEX)
+        store = get_store(_index_name())
         if rebuild:  # a unit key of a rebuilt file would otherwise outlive the offset it names
             for p in store.paths():
                 store.remove(p)
@@ -966,15 +1218,26 @@ def silica_files(
     root. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files"."""
+    return _run_files(folder, status, limit, cursor, since)
+
+
+def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str = "", since: str = "",
+               within: list[str] | None = None) -> dict:
+    """`silica_files` with an allow-list. Kept apart so the MCP tool's schema
+    never shows `within`: the list is a caller's permission boundary, not a
+    model's choice. Under it the reply is that of a root holding only the
+    admitted files: the walk never yields the rest, so no row, count, total
+    or cursor is computed from them."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS
 
+    allowed = _admission(within)
     root = _root()
     try:
         scope = _rel(folder) if folder.strip() else ""
     except ValueError as e:
-        return _error("out_of_root", str(e))
+        return _escape_error(folder, e, allowed, "a folder")
     base = root / scope if scope else root
-    if not base.is_dir():
+    if not base.is_dir() or _folder_is_hidden(base, scope, allowed):
         return _error("not_found", f"{scope or '.'} is not a folder under {root}")
     cut = None
     if since.strip():
@@ -997,7 +1260,7 @@ def silica_files(
     failed = _failures()
     entries: list[dict] = []
     excluded_dirs = 0
-    for rel, full in _walk(base):
+    for rel, full in _walk(base, allowed):
         if full is None:  # a directory not entered, or a file `.silicaignore` names
             excluded_dirs += rel.endswith("/")
             if cut is None:  # what the walk never entered has no date to compare
@@ -1018,17 +1281,26 @@ def silica_files(
             row.update(status="failed", reason=failed[rel])
         elif suffix in _PROSE_SUFFIXES:
             row["status"] = "indexed" if stamps.get(rel) == st.st_mtime else "changed"
-            src, state = _conversion_of(full, _head(full)) if suffix == ".md" else (None, None)
+            src, state = _conversion_of(full, _head(full), allowed) if suffix == ".md" else (None, None)
             if state:  # the note a conversion wrote carries the verdict too: it is the path search returns
                 row.update(source=src, source_state=state)
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS:
             sidecar = full.with_suffix(".md")
             skip = skipped.get(rel, {})
-            if sidecar.is_file():
+            if _sidecar_of(full, allowed):
                 row.update(status="excluded", reason=f"converted: {sidecar.relative_to(root).as_posix()}",
                            source_state=_source_state(full, _read(sidecar)))
             elif suffix != ".pdf":
                 row.update(status="unconverted", reason=_NO_SIDECAR)
+            elif sidecar.is_file():
+                # the index holds the sidecar, which the list does not admit, not
+                # this PDF: its own text layer says what it is
+                # A text layer reads "changed" and a scoped search cannot find it: the
+                # index ranks the outside sidecar, and a per-scope index is not built
+                # (accepted 2026-12-11; reopen by 2027-06-11, or at the first workspace that lists
+                # a PDF without its sidecar). The status reveals one bit, that a sidecar exists.
+                text, _pages, why = _pdf_text(rel, full)
+                row.update(status="changed") if text else row.update(status="unconverted", reason=why)
             elif stamps.get(rel) == st.st_mtime:
                 row["status"] = "indexed"
             elif skip.get("mtime") == st.st_mtime:
@@ -1062,7 +1334,8 @@ def silica_files(
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             "excluded_dirs": excluded_dirs,
             "truncated": truncated, "next_cursor": str(offset + limit) if truncated else None,
-            "index": index_state(meta)}
+            # docs, built_at and pending count the whole root's index
+            "index": {"state": index_state(meta)["state"]} if allowed is not None else index_state(meta)}
 
 
 def _iso(ts: float) -> str:
@@ -1090,7 +1363,9 @@ def _iso(ts: float) -> str:
 # (35 books), 0.036 s to load (70 loads), and a search in a fresh process
 # after its first went from 29 to 80 s to 0.9 to 1.8 s (ADR-0181, 2026-11-28).
 _SECTION_CACHE_CHARS = 24_000_000
-_section_cache: OrderedDict[tuple[str, float], tuple[str, list[tuple[int, str, Counter, int, str]]]] = OrderedDict()
+# Keyed by root and code lane too: a copied root holds the same path at the same
+# mtime, and a call still pinned to the last root can fill an entry after a switch.
+_section_cache: OrderedDict[tuple[str, float, str, bool], tuple[str, list[tuple[int, str, Counter, int, str]]]] = OrderedDict()
 # The warm-up thread embeds through `_sections_of` while a search reads it,
 # and an OrderedDict is not safe to iterate while another thread evicts.
 _SECTION_LOCK = threading.Lock()
@@ -1121,8 +1396,9 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
     189 s over 4 searches (2026-11-28). For a unit key (`path#offset`) the one
     unit, with the whole file's text, so a line is counted from the file's start."""
     rel, unit = _split_key(key)
-    full = _root() / rel
-    stamp = (rel, full.stat().st_mtime)
+    root = _root()
+    full = root / rel
+    stamp = (rel, full.stat().st_mtime, str(root), _is_code(rel))
     with _SECTION_LOCK:
         entry = _section_cache.get(stamp)
         if entry is not None:
@@ -1283,6 +1559,15 @@ def silica_search(
     found carries `dense` and coverage 0. In a source tree a hit's `section`
     is the symbol, `span` its lines, and `silica_read(path,
     section=<symbol>)` serves its body."""
+    return _run_search(query, folder, k, per_doc, width, queries, exclude)
+
+
+def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, width: int = 600,
+                queries: list[str] | None = None, exclude: list[str] | None = None,
+                within: list[str] | None = None) -> dict:
+    """`silica_search` with an allow-list. Kept apart so the MCP tool's
+    schema, which the agent pins, never shows `within`: the list is a
+    caller's permission boundary, not a model's choice."""
     from silica_core import embeddings
     live, unextracted = _inventory()
     # A local-hybrid warm-up over a folder nothing has indexed yet: wait for
@@ -1292,13 +1577,21 @@ def silica_search(
     while index_state(live=live)["state"] == "cold" and embeddings.warmup_state()["state"] == "warming":
         embeddings.wait_lexical(0.5)
     with _STORE_RW:
-        return _search(query, folder, k, per_doc, width, queries, live, unextracted, exclude)
+        return _search(query, folder, k, per_doc, width, queries, live, unextracted, exclude, within)
 
 
 def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: list[str] | None,
             live: dict[str, float], unextracted: list[str] | None = None,
-            exclude: list[str] | None = None) -> dict:
+            exclude: list[str] | None = None, within: list[str] | None = None) -> dict:
     groups = [query] + [q for q in (queries or []) if q.strip()]
+    # `within` is a confidentiality boundary (spec decision 3): `[]` scopes to
+    # nothing, so every branch below tests `scoped`, never the list's truth.
+    # Built before the lazy build so a refused entry costs no work.
+    scoped = within is not None
+    allowed = _admission(within)
+    if scoped:
+        # the whole root's `unextracted` would count a document whose sidecar sits outside the list
+        unextracted = _inventory(None, allowed)[1]
     # The dense leg is the user's call, made at index time, not the caller's:
     # it runs whenever the vectors are there and the query may go to the
     # endpoint; otherwise the reply says why and the search stays lexical.
@@ -1335,7 +1628,12 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                             wait=False)["index"]
         meta = _load_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
-    store = get_store(INDEX)
+    store = get_store(_index_name())
+    if scoped:
+        # Rebound, not named apart: every statistic below (idf, bm25, len,
+        # paths, paths_with, query_idf, near) reads `store`, so none of them
+        # can reach a document outside the list by a missed rename.
+        store = store.within(_admission(within, units=True))
     group_terms = [set(_tokens(q)) for q in groups]
     idf = store.idf(set().union(*group_terms))
     known = {t: v for t, v in idf.items() if v is not None}
@@ -1351,7 +1649,9 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         try:
             scope = _rel(folder)
         except ValueError as e:
-            return _error("out_of_root", str(e))
+            # a link out of the root under a list searches a folder holding nothing, as a missing one does
+            if not (scoped and (scope := _lexical_rel_in_root(folder))):
+                return _error("out_of_root", str(e))
     rankings = [[d for d in store.bm25(q) if _paths.in_folder(d[0], scope)] for q in groups]
     # What the search could see: a relevant document among the unconverted or
     # the failed never ranks, and a term the corpus holds may still be absent
@@ -1359,12 +1659,15 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     # `unconverted` counted only the PDFs found empty until 2026-11-04, so a
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
-    unread = _unread_rows(scope, unextracted or [])
+    unread = _unread_rows(scope, unextracted or [], allowed)
     visible = {
         "folder": scope,
         "docs": len({_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}),
         "unconverted": sum(1 for r in unread if r["status"] == "unconverted"),
         "failed": sum(1 for r in unread if r["status"] == "failed")}
+    if scoped:
+        visible = {"within": len(within), "docs": visible["docs"], "unconverted": visible["unconverted"],
+                   "failed": visible["failed"]}
     # Not named here: through this surface deepseek-v4-flash-0731 called a
     # folder of unread .docx silent in 0 of 20 turns even before this fix,
     # with the count at 0 and no path named, because it asks silica_files
@@ -1380,6 +1683,10 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         except Exception as e:  # the endpoint is the extension's business: the reply says so, the search stays lexical
             leg, hybrid = {"state": "failed", "hint": f"embeddings failed: {e}"}, False
         else:
+            if scoped:
+                # the vectors cover the whole root; ranking is per section, so
+                # dropping the rest after it leaves the allowed cosines as they are
+                dense_secs = {key: c for key, c in dense_secs.items() if allowed(key[0])}
             # the dense ranking at the store's granularity: a note by its best
             # section, a code file unit by unit, so the fusion ranks like keys
             best: dict[str, float] = {}
@@ -1523,7 +1830,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             # replaced since, the hit says so before anything is cited, not
             # only a read of the note (survey card C2, K08: six of nine).
             if path not in conversions:
-                conversions[path] = _conversion_of(_root() / path, texts[path])
+                conversions[path] = _conversion_of(_root() / path, texts[path], allowed)
             src, src_state = conversions[path]
             if src_state:
                 hit.update(source=src, source_state=src_state)
@@ -1538,7 +1845,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             # at 15 entries, measured 2026-09-08). A source of one ranked note
             # is listed as that note, as before ADR-0181; one of several under
             # its own path, with how many of its notes ranked
-            "documents": [_listed(s, sc, m, members[s], texts, dense, known, mass)
+            "documents": [_listed(s, sc, m, members[s], texts, dense, known, mass, allowed)
                           for i, (s, sc, m) in enumerate(top)
                           if i < k or any(_split_key(p)[0] in versions for p in members[s])],
             # notes, not sources: what matched at all, and what a call with
@@ -1549,21 +1856,25 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             **({"excluded": len(gone)} if exclude else {}),
             "terms_absent": absent,
             **({"terms_near": near} if (near := _terms_near(store, absent)) else {}),
-            **({"terms_absent_in_scope": absent_in_scope} if scope else {}),
+            **({"terms_absent_in_scope": absent_in_scope} if scope and not scoped else {}),
             "scope": visible,
             "dense": leg,
-            "index": state}
+            # the counts (notes, pending, stale paths) are the whole root's
+            "index": {"state": state["state"]} if scoped else state}
 
 
 def _listed(source: str, score: float, matched: set, members: dict[str, None], texts: dict[str, str],
-            dense: dict[str, float], known: dict[str, float], mass: float) -> dict:
+            dense: dict[str, float], known: dict[str, float], mass: float,
+            allowed: Callable[[str], bool] | None = None) -> dict:
     """A `documents` row for a ranked source. A source of several notes is
     listed with `parts`, how many of its notes ranked (ADR-0181), and its best
     cosine, under its own path or its best-ranked note's; a source of one as
     that note or unit."""
     # The source's own path only when it is a file here: a named PDF may not
     # have arrived, may be gone, or may be outside the root ("/" keys).
-    here = len(members) > 1 and not source.startswith("/") and (_root() / source).is_file()
+    # Under an allow-list a source outside it is not there, as in a root of only the list's files.
+    here = len(members) > 1 and not source.startswith("/") and (allowed is None or allowed(source)) \
+        and (_root() / source).is_file()
     key = source if here else next(iter(members))
     rel, off = _split_key(key)
     cosines = [dense[p] for p in members if p in dense]
@@ -1623,24 +1934,27 @@ def _unseen(docs: list, hits: list[dict], known: dict[str, float], mass: float) 
 # 3. read
 # ---------------------------------------------------------------------------
 
-def _served(rel: str) -> dict:
+def _served(rel: str, allowed: Callable[[str], bool] | None = None, asked: str = "") -> dict:
     """The text `silica_read` serves for `rel`, and what it says about it: a
     note's own text, a binary source's sidecar, a PDF's text layer, or the
     error a read returns. One place, so `version_of` cannot drift from the
-    version a read checks."""
+    version a read checks. A file outside an allow-list is answered before
+    the disk is asked, with the words of a file that is not there, named as
+    `asked` (`_missing_name`)."""
     root = _root()
     full = root / rel
-    if not full.is_file():
-        return _error("not_found", f"{rel} is not a file under {root}")
+    if (allowed is not None and not allowed(rel)) or not full.is_file():
+        return _error("not_found", f"{_missing_name(asked or rel, rel, allowed)} is not a file under {root}")
     pages: list[dict] = []
     source, paged, source_state = None, False, None
     if full.suffix.lower() != ".pdf" and _is_text(full):
         text = _read(full)
         if full.suffix.lower() == ".md":
-            source, source_state = _conversion_of(full, text)
+            source, source_state = _conversion_of(full, text, allowed)
     else:
         sidecar = full.with_suffix(".md")
-        if sidecar.is_file():
+        # a sidecar outside the list is not beside the file, as in a root without it
+        if _sidecar_of(full, allowed):
             text = _read(sidecar)
             source_state = _source_state(full, text)
             source, rel = rel, sidecar.relative_to(root).as_posix()
@@ -1674,7 +1988,8 @@ def _marked_page(text: str, section: str, rel: str) -> tuple[int, int | None] | 
     return len(text[:marks[at][0]].splitlines()) + 1, end
 
 
-def _part_with_page(source: str, listed: str, text: str, section: str) -> str | None:
+def _part_with_page(source: str, listed: str, text: str, section: str,
+                    allowed: Callable[[str], bool] | None = None) -> str | None:
     """The part note whose marker opens the page `section` names, when
     `listed`, the note `source` is served from, is its list of parts
     (`_lists_parts`); else None. A read of the file served that list and no
@@ -1699,6 +2014,8 @@ def _part_with_page(source: str, listed: str, text: str, section: str) -> str | 
     for cand in candidates():
         try:
             rel = _rel(cand)
+            if allowed is not None and not allowed(rel):
+                continue  # before the read: a part outside the list serves no page, and is not opened
             part = _read(_root() / rel)
         except (ValueError, OSError):
             continue  # a link out of the root, or no note there: not a part to serve the page from
@@ -1707,13 +2024,15 @@ def _part_with_page(source: str, listed: str, text: str, section: str) -> str | 
     return None
 
 
-def version_of(path: str) -> str | None:
+def version_of(path: str, within: list[str] | None = None) -> str | None:
     """The `version` `silica_read` would serve for `path` now, or None when
-    the read would refuse (missing, outside the root, unconverted). For a
-    harness that remembers a citation and checks it later: compare with the
-    version it kept instead of hashing the file its own way."""
+    the read would refuse (missing, outside the root, unconverted, outside
+    the allow-list `within`). For a harness that remembers a citation and
+    checks it later: compare with the version it kept instead of hashing the
+    file its own way."""
+    allowed = _admission(within)
     try:
-        served = _served(_rel(path))
+        served = _served(_rel(path), allowed)
     except ValueError:
         return None
     return None if "error" in served else _version(served["text"])
@@ -1751,19 +2070,29 @@ def silica_read(
     `version` forward as `expect_version` to be refused instead of reading
     different bytes under an old citation; `version` is the served text's,
     never the original's."""
+    return _run_read(path, start, end, section, max_chars, expect_version)
+
+
+def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_chars: int = 16000,
+              expect_version: str = "", within: list[str] | None = None) -> dict:
+    """`silica_read` with an allow-list. Kept apart so the MCP tool's schema
+    never shows `within`. A file outside it, and every file the read would
+    serve in its place (a sidecar, a part, an original), answers as one that
+    is not there; a `source` outside it is not named."""
+    allowed = _admission(within)
     root = _root()
     try:
         rel = _rel(path)
     except ValueError as e:
-        return _error("out_of_root", str(e))
-    served = _served(rel)
+        return _escape_error(path, e, allowed, "a file")
+    served = _served(rel, allowed, path)
     if "error" in served:
         return served
     if section.strip() and served["source"] == rel != served["path"] \
-            and (part := _part_with_page(rel, served["path"], served["text"], section)):
+            and (part := _part_with_page(rel, served["path"], served["text"], section, allowed)):
         # A page of a file whose parts exist is read from the part, so the
         # reply's path, lines and version are of the bytes served (ADR-0181)
-        return silica_read(part, start, end, section, max_chars, expect_version)
+        return _run_read(part, start, end, section, max_chars, expect_version, within)
     rel, text, pages, source, source_state = (served["path"], served["text"], served["pages"],
                                               served["source"], served["source_state"])
     paged = served["paged"]

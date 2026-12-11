@@ -51,6 +51,48 @@ def in_folder(path: str, folder: str | None) -> bool:
     return p == f or p.startswith(f + "/")
 
 
+def within_matcher(entries: list[str],
+                   unit_files: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
+    """Predicate for an allow-list of root-relative folders or files.
+
+    Matches a path as it is. A key `file#120` is cut back to `file` only when
+    `unit_files(file)` says the code indexer splits that file into units: the
+    store's keys are such, a filesystem path never is, and `b/secret.md#3` is a
+    file of its own that an entry naming `b/secret.md` must not admit.
+
+    Unlike `in_folder` this is a confidentiality boundary, so it folds nothing:
+    case stays exact and `.md` is not stripped, because folding would let
+    "Clients/Rossi" admit "clients/rossi" (a different folder on a
+    case-sensitive filesystem). Failing closed: an empty list matches nothing,
+    and an entry meaning the whole root or escaping it raises instead of
+    silently widening the list.
+    """
+    normalised: list[str] = []
+    for entry in entries:
+        slashed = entry.replace("\\", "/")
+        # Checked before stripping: "/etc" must not degrade into the relative "etc".
+        if slashed.startswith("/") or ".." in slashed.split("/"):
+            raise ValueError(f"allow-list entry must be root-relative and inside the root: {entry!r}")
+        stripped = slashed.strip("/")
+        if stripped in ("", "."):
+            raise ValueError(f"allow-list entry would mean the whole root: {entry!r}")
+        normalised.append(stripped)
+
+    def is_within(store_key: str) -> bool:
+        # Only a numeric tail of a unit file is a code-unit offset; cutting at
+        # any "#" would let the note "a#b.md" pass for an entry naming "a".
+        # ASCII digits alone, as core._split_key reads an offset: "a#²" is a file name.
+        path, separator, offset = store_key.rpartition("#")
+        if not (unit_files and separator and offset.isascii() and offset.isdigit() and unit_files(path)):
+            path = store_key
+        # shortcut: each key is matched against every entry, 0.248 s a search at 500 file entries
+        # on 5,000 notes (2026-12-11); reopen at a 500-member workspace: exact entries in a set,
+        # each key's parents checked against the folder entries
+        return any(path == entry or path.startswith(entry + "/") for entry in normalised)
+
+    return is_within
+
+
 # The mode an ordinary `open(path, "w")` would have produced, snapshotted once:
 # mkstemp opens 0600, so a file this helper CREATES would otherwise be private
 # where every other tool's would not. Read at import (before the pools start)

@@ -359,7 +359,7 @@ def test_the_cache_evicts_the_least_recently_used_and_never_the_note_just_read(r
     for name in "abcde":
         (tmp_path / f"{name}.md").write_text(f"# {name}\n\n" + "x" * 95, encoding="utf-8")  # 100 characters
     (tmp_path / "huge.md").write_text("# huge\n\n" + "y" * 400, encoding="utf-8")
-    cached = lambda: [rel for rel, _mt in root._section_cache]
+    cached = lambda: [stamp[0] for stamp in root._section_cache]
     for name in "abc":
         root._sections_of(f"{name}.md")
     assert cached() == ["b.md", "c.md"], "the oldest left, not the whole cache"
