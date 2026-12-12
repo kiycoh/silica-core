@@ -4,6 +4,7 @@
 """`silica-core mcp --retrieval local-hybrid`: potion in-process, the index and its
 vectors built in the background at start, lexical search meanwhile."""
 import threading
+import time
 
 import pytest
 
@@ -68,6 +69,79 @@ def test_search_is_lexical_and_says_warming_while_the_vectors_build(root, monkey
     t.join(10)
     r = root.silica_search("leveled compaction")
     assert r["dense"]["state"] == "ready" and r["dense"]["docs"] == 1
+
+
+@pytest.fixture
+def restarted(root, monkeypatch):
+    """A server started again on a folder whose vectors are on disk, its
+    warm-up held until `gate` opens; a search is timed."""
+    from silica_core import embeddings
+
+    embeddings.set_retrieval("local-hybrid")
+    embeddings.warm_up().join(10)
+    embeddings.set_retrieval("local-hybrid")  # as a new process starts: warm-up off, nothing waited yet
+    gate, real = threading.Event(), root.build_index
+
+    def gated(**kw):
+        if kw.get("embed"):
+            gate.wait(5)
+        return real(**kw)
+
+    monkeypatch.setattr(root, "build_index", gated)
+
+    def search():
+        started = time.monotonic()
+        state = root.silica_search("leveled compaction")["dense"]["state"]
+        return state, time.monotonic() - started
+
+    yield embeddings, gate, search
+    gate.set()
+    for thread in threading.enumerate():  # one still building would write into the next test's root
+        if thread.name == "silica-warm-up":
+            thread.join(10)
+
+
+def test_a_first_search_waits_for_vectors_already_on_disk(restarted):
+    """An agent with nobody in front of it asks within a second of the start:
+    its first search was lexical with the vectors built (2026-12-12)."""
+    embeddings, gate, search = restarted
+    warming = embeddings.warm_up()
+    threading.Timer(0.5, gate.set).start()
+    state, seconds = search()
+    assert state == "ready" and 0.2 < seconds < 2
+    warming.join(10)
+
+
+def test_the_wait_is_spent_once_and_then_searches_are_lexical(restarted, monkeypatch):
+    embeddings, gate, search = restarted
+    monkeypatch.setattr(embeddings, "VECTORS_WAIT_S", 0.4)
+    embeddings.warm_up()
+    state, seconds = search()
+    assert state == "warming" and 0.3 < seconds < 1
+    state, seconds = search()
+    assert state == "warming" and seconds < 0.3, "a large folder must not pay it at every search"
+
+
+def test_vectors_still_to_build_or_of_another_model_are_not_waited_for(restarted, root, monkeypatch):
+    from silica_core.config import CONFIG
+
+    embeddings, gate, search = restarted
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/another")
+    embeddings.warm_up()
+    state, seconds = search()
+    assert state == "warming" and seconds < 0.3
+
+
+def test_a_warm_up_that_fails_ends_the_wait(restarted, monkeypatch):
+    embeddings, gate, search = restarted
+
+    def missing():
+        raise RuntimeError("no model here")
+
+    monkeypatch.setattr(embeddings, "_static_model", missing)
+    embeddings.warm_up()
+    state, seconds = search()
+    assert state == "failed" and seconds < 1
 
 
 def test_a_failed_warm_up_is_reported_and_the_search_stays_lexical(root, monkeypatch):
