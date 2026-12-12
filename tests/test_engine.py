@@ -20,7 +20,8 @@ from silica_core.core import silica_search
 from silica_core.kernel.recall import paths
 
 _WRITTEN = ("vault_path", "embedding_model", "embedding_base_url", "embedding_api_key",
-            "embedding_doc_prefix", "embedding_query_prefix", "index_code")
+            "embedding_doc_prefix", "embedding_query_prefix", "rerank_base_url", "rerank_model",
+            "rerank_pool", "index_code")
 
 
 @pytest.fixture(autouse=True)
@@ -254,6 +255,39 @@ def test_within_scopes_every_read(tmp_root):
     assert eng.document_text("b.md").text.startswith("# B")
     assert [h["path"] for h in eng.search("memtable", within=["a"])["hits"]] == ["a/one.md"]
     assert eng.search("memtable", within=[])["hits"] == []
+
+
+@pytest.fixture
+def reranker(monkeypatch):
+    """The documents each rerank call was sent, the endpoint standing in."""
+    from silica_core import rerank
+    sent: list[list[str]] = []
+
+    def answer(url, body):
+        sent.append(body["documents"])
+        return {"results": [{"index": i, "relevance_score": float(i)} for i in range(len(body["documents"]))]}
+
+    monkeypatch.setattr(rerank, "_post", answer)
+    return sent
+
+
+def test_an_engine_reranks_only_when_its_settings_name_a_reranker(tmp_root, reranker, monkeypatch):
+    """Settings are passed in: one left by the environment must not send a
+    host's text anywhere the host did not say."""
+    bare = {name: getattr(EngineSettings.from_env(), name) for name in _WRITTEN
+            if name.startswith("embedding_") or name == "index_code"}
+    monkeypatch.setattr(core_config.CONFIG, "rerank_base_url", "http://127.0.0.1:9/v1")
+    engine = Engine(tmp_root, EngineSettings(**bare))
+    assert "rerank" not in engine.search("memtable") and reranker == []
+    engine.configure(rerank_base_url="http://127.0.0.1:9/v1", rerank_pool=1)
+    assert engine.search("memtable", k=1)["rerank"]["ran"] is True and len(reranker[0]) == 1
+    assert Engine(tmp_root, EngineSettings.from_env()).settings.rerank_pool == 1
+
+
+def test_the_reranker_is_sent_only_what_within_admits(tmp_root, reranker):
+    engine = Engine(tmp_root, replace(EngineSettings.from_env(), rerank_base_url="http://127.0.0.1:9/v1"))
+    assert engine.search("memtable", within=["b.md"])["rerank"]["ran"] is True
+    assert [d.partition(" ")[0] for d in reranker[0]] == ["b"]
 
 
 def test_a_searchs_inline_refresh_keeps_its_engines_index_name_through_a_switch(tmp_path, monkeypatch):
