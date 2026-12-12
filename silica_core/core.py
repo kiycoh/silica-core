@@ -32,7 +32,7 @@ from silica_core.kernel.code.codeunits import outline as _code_outline
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
 from silica_core.kernel.recall import paths as _paths
-from silica_core.kernel.recall.lexical import TOKENIZER_VERSION, _tokens, get_store
+from silica_core.kernel.recall.lexical import TOKENIZER_VERSION, LexicalStore, ScopedStore, _tokens, get_store
 from silica_core.kernel.recall.rerank import _query_terms, best_window_spans
 from silica_core.tools import tool
 
@@ -129,7 +129,7 @@ def _error(code: str, hint: str, **extra: Any) -> dict:
 
 class _Pin(NamedTuple):
     index_code: bool
-    index: str
+    index_name: str  # not `index`: a NamedTuple field of that name replaces tuple.index
     pdf_reader: PdfReader | None  # None is PDFium
 
 
@@ -152,7 +152,7 @@ def _pinned_engine(pin: _Pin):
 
 def _index_name() -> str:
     pin = getattr(_ENGINE_PIN, "pin", None)
-    return INDEX if pin is None else pin.index
+    return INDEX if pin is None else pin.index_name
 
 
 def _is_code(rel: str) -> bool:
@@ -1628,12 +1628,12 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                             wait=False)["index"]
         meta = _load_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
-    store = get_store(_index_name())
-    if scoped:
-        # Rebound, not named apart: every statistic below (idf, bm25, len,
-        # paths, paths_with, query_idf, near) reads `store`, so none of them
-        # can reach a document outside the list by a missed rename.
-        store = store.within(_admission(within, units=True))
+    unit_allowed = _admission(within, units=True)
+    # One name, never the whole store beside its scoped view: every statistic
+    # below (idf, bm25, len, paths, paths_with, query_idf, near) reads `store`,
+    # so none of them can reach a document outside the list by a missed rename.
+    store: LexicalStore | ScopedStore = (
+        get_store(_index_name()) if unit_allowed is None else get_store(_index_name()).within(unit_allowed))
     group_terms = [set(_tokens(q)) for q in groups]
     idf = store.idf(set().union(*group_terms))
     known = {t: v for t, v in idf.items() if v is not None}
@@ -1650,8 +1650,10 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             scope = _rel(folder)
         except ValueError as e:
             # a link out of the root under a list searches a folder holding nothing, as a missing one does
-            if not (scoped and (scope := _lexical_rel_in_root(folder))):
+            lexical_scope = _lexical_rel_in_root(folder) if scoped else None
+            if not lexical_scope:
                 return _error("out_of_root", str(e))
+            scope = lexical_scope
     rankings = [[d for d in store.bm25(q) if _paths.in_folder(d[0], scope)] for q in groups]
     # What the search could see: a relevant document among the unconverted or
     # the failed never ranks, and a term the corpus holds may still be absent
@@ -1665,7 +1667,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         "docs": len({_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}),
         "unconverted": sum(1 for r in unread if r["status"] == "unconverted"),
         "failed": sum(1 for r in unread if r["status"] == "failed")}
-    if scoped:
+    if within is not None:
         visible = {"within": len(within), "docs": visible["docs"], "unconverted": visible["unconverted"],
                    "failed": visible["failed"]}
     # Not named here: through this surface deepseek-v4-flash-0731 called a
@@ -1683,7 +1685,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         except Exception as e:  # the endpoint is the extension's business: the reply says so, the search stays lexical
             leg, hybrid = {"state": "failed", "hint": f"embeddings failed: {e}"}, False
         else:
-            if scoped:
+            if allowed is not None:
                 # the vectors cover the whole root; ranking is per section, so
                 # dropping the rest after it leaves the allowed cosines as they are
                 dense_secs = {key: c for key, c in dense_secs.items() if allowed(key[0])}
