@@ -74,6 +74,21 @@ def test_the_builtin_reader_writes_the_bare_page_list_older_versions_read(pdf_ro
     assert saved == [{"page": 1, "line": 1, "offset": 0}, {"page": 2, "line": 3, "offset": 17}]
 
 
+def test_a_page_opens_at_the_same_place_from_the_cache(pdf_root):
+    # PDFium ends a line with CRLF. Up to 0.14.1 the cache was read in text
+    # mode, which made it one character while the offsets counted two, so every
+    # page opened one character late for each line before it: on a 90-page
+    # paper the last page was 4,618 characters off and 22 pages opened on
+    # another page's text (2026-12-12). The first read was right, so only a
+    # second one shows it.
+    (pdf_root / "doc.pdf").write_bytes(pdf_bytes(["one\ntwo\nthree\nfour", "second page"]))
+    first = core._pdf_text("doc.pdf", pdf_root / "doc.pdf")
+    assert "\r\n" in first[0]
+    text, pages, _reason = core._pdf_text("doc.pdf", pdf_root / "doc.pdf")
+    assert (text, pages) == first[:2]
+    assert text[pages[1]["offset"]:].startswith("second page")
+
+
 def test_a_legacy_bare_list_is_the_builtin_readers(pdf_root, monkeypatch):
     cache = core._extract_cache("doc.pdf")
     cache.parent.mkdir(parents=True, exist_ok=True)
