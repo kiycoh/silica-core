@@ -3,6 +3,7 @@
 Providers are mocked: docling/opendataloader are injected as fake modules and the
 mineru subprocess is patched, so no ML models / real PDFs / installs are needed.
 """
+import json
 import io
 import os
 import re
@@ -581,6 +582,8 @@ def _fake_mineru_kit_run(seen: list, returncode=0, stderr=""):
             with zipfile.ZipFile(cmd[cmd.index("-o") + 1], "w") as z:
                 z.writestr("markdown.md", "# M\n\n![](images/page_5_chart_1.jpg)\n")
                 z.writestr("images/page_5_chart_1.jpg", b"img")
+                z.writestr("structured_content.json", json.dumps(_pages(
+                    [_block("title", "M")], [_block("header", "Relata di notifica")])))
                 z.writestr("images/page_6_equation_1.jpg", b"crop")  # unreferenced
 
         class R:
@@ -590,6 +593,46 @@ def _fake_mineru_kit_run(seen: list, returncode=0, stderr=""):
         return R()
 
     return run
+
+
+def _block(kind: str, text: str) -> dict:
+    return {"type": kind, "bbox": [0, 0, 1, 1], "content": text}
+
+
+# cartella_01 as mineru 4.0.12 returned it, cut short: a typed act whose last page is its scanned notice of service.
+_ACT = [[_block("paragraph_title", "Cartella di pagamento"), _block("table", "| Ente | Riscossione |"),
+         _block("footer", "Fac-simile. Pagina 1 di 4")],
+        [_block("text", "Importo dovuto."), _block("footer", "Fac-simile. Pagina 2 di 4")],
+        [_block("header", "Relata di notifica"), _block("header", "Numero della cartella 117"),
+         _block("header", ""), _block("header", "Fac-simile. Pagina 3 di 4")],
+        [_block("text", "Il debitore."), _block("footer", "Fac-simile. Pagina 4 di 4")]]
+_ACT_MD = "## Cartella di pagamento\n\n| Ente | Riscossione |\n\nImporto dovuto.\n\nIl debitore.\n"
+
+
+def _pages(*pages) -> dict:
+    return {"pages": [{"page_idx": i, "blocks": p} for i, p in enumerate(pages)]}
+
+
+def test_a_scanned_page_mineru_took_for_headers_is_put_back_where_it_was():
+    assert conv._with_lost_pages(_ACT_MD, _pages(*_ACT)) == _ACT_MD.replace(
+        "Importo dovuto.", "Importo dovuto.\n\nRelata di notifica\n\nNumero della cartella 117")
+    last = conv._with_lost_pages("Importo dovuto.\n", _pages(_ACT[1], _ACT[2]))
+    assert last == "Importo dovuto.\n\nRelata di notifica\n\nNumero della cartella 117\n"
+    first = conv._with_lost_pages("Importo dovuto.\n", _pages(_ACT[2], _ACT[1]))
+    assert first == "Relata di notifica\n\nNumero della cartella 117\n\nImporto dovuto.\n"
+
+
+def test_a_document_of_nothing_but_such_pages_keeps_every_word():
+    two = [_block("header", "Relata di notifica"), _block("header", "Cartella 118")]
+    assert conv._with_lost_pages("", _pages(_ACT[2][:2], two)) == (
+        "Relata di notifica\n\nNumero della cartella 117\n\nRelata di notifica\n\nCartella 118\n")
+
+
+def test_running_headers_page_numbers_and_figures_change_nothing():
+    book = [[_block("header", "Chapter 3"), _block("text", "Prose."), _block("page_number", "12")],
+            [_block("header", "Chapter 3"), _block("page_number", "13")],   # a blank verso
+            [{**_block("image", ""), "image_source": "images/a.jpg"}, _block("header", "A plate")], []]
+    assert conv._with_lost_pages("Prose.\n\n![](images/a.jpg)\n", _pages(*book)) == "Prose.\n\n![](images/a.jpg)\n"
 
 
 def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeypatch):
@@ -606,6 +649,7 @@ def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeyp
     assert cmd[cmd.index("--format") + 1] == "zip"
     assert cmd[cmd.index("--tier") + 1] == "standard"
     assert "![[paper-page_5_chart_1.jpg]]" in body
+    assert "Relata di notifica" in body, "read by the OCR and left out of its markdown"
     images = Path(CONFIG.vault_path) / "Inbox/Images"
     assert [p.name for p in images.iterdir()] == ["paper-page_5_chart_1.jpg"]
 

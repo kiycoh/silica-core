@@ -1857,6 +1857,49 @@ def _has_mineru_kit() -> bool:
     return shutil.which("mineru-kit") is not None
 
 
+# The blocks mineru 4's markdown leaves out of a page (docvortex PAGE_AUXILIARY_BLOCK_TYPES, 4.0.12).
+_MINERU4_MARGIN = ("header", "footer", "page_number", "aside_text")
+
+
+def _with_lost_pages(md: str, content: dict) -> str:
+    """`md` with the pages mineru 4 read and then dropped, each after the page
+    before it. On a short scanned page it labels every block a header, and its
+    markdown has no headers: of 58 scanned pages of mock court papers, 30 came
+    out empty and a one-page pay slip as no text at all (4.0.12, 2026-12-12).
+    A page with anything else on it is left as it is, and so is a margin line
+    that such a page carries too: on a blank verso it is the running header.
+
+    shortcut: a page is placed after the last text of the pages before it found
+    in `md`; text mineru joins across pages is not found and can place it early.
+    """
+    pages = [[(b.get("type") in _MINERU4_MARGIN, (b.get("content") or "").strip(), b)
+              for b in page.get("blocks") or []] for page in content.get("pages") or []]
+
+    def shown(page: list) -> bool:
+        return any(not margin and (text or b.get("image_source")) for margin, text, b in page)
+
+    def shape(text: str) -> str:
+        return re.sub(r"\d+", "#", text)  # "Page 3 of 9" is one running line
+
+    running = {shape(text) for page in pages if shown(page) for margin, text, _ in page if margin}
+    at = 0
+    for page in pages:
+        if shown(page):
+            for margin, text, _ in page:
+                if not margin and text and (hit := md.find(text, at)) >= 0:
+                    at = hit + len(text)
+            continue
+        lost = "\n\n".join(text for _, text, b in page
+                           if text and b.get("type") != "page_number" and shape(text) not in running)
+        if not lost:
+            continue
+        end = md.find("\n\n", at) if at else 0
+        before, after = (md, "") if end < 0 else (md[:end], md[end:].lstrip("\n"))
+        head = f"{before.rstrip()}\n\n{lost}" if before.strip() else lost
+        md, at = f"{head}\n\n{after}" if after else f"{head}\n", len(head)
+    return md
+
+
 def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
     """mineru >= 4: one zip holding `markdown.md` and the `images/` it links.
 
@@ -1883,7 +1926,11 @@ def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
     md_path = out / "markdown.md"
     if not md_path.is_file():
         raise ValueError("mineru produced no markdown")
-    return md_path.read_text(encoding="utf-8", errors="replace"), out / "images"
+    md = md_path.read_text(encoding="utf-8", errors="replace")
+    pages = out / "structured_content.json"
+    if pages.is_file():  # every 4.0.12 zip has it; a later one without it still gives its markdown
+        md = _with_lost_pages(md, json.loads(pages.read_text(encoding="utf-8")))
+    return md, out / "images"
 
 
 # The providers that read a PDF's text layer and nothing else: docling and mineru run OCR.
