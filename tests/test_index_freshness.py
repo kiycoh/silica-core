@@ -5,6 +5,8 @@
 disk when it is interrupted, and what `.silicaignore` hides from the index."""
 from __future__ import annotations
 
+import os
+
 import orjson
 import pytest
 
@@ -93,3 +95,19 @@ def test_a_build_names_its_root_beside_the_index(root, tmp_path):
     marker = tmp_path / ".idx" / "root.json"
     assert orjson.loads(marker.read_bytes()) == {"path": str(tmp_path.resolve())}
     assert not (tmp_path / ".idx" / "vault.json").exists(), "vault.json is silica-agent's: it would route to this folder"
+
+
+def test_a_search_lists_the_files_without_a_path_object_for_each(root, tmp_path, monkeypatch):
+    # Every search lists every file, to know what changed. Building a Path for
+    # each was over half of that: 253 ms a search on 19,953 files (profiled
+    # 2026-12-12). The stat stays, one a file.
+    for i in range(3, 40):
+        (tmp_path / f"n{i}.md").write_text(f"# Note {i}\n\nbody\n", encoding="utf-8")
+    made, read = [], []
+    real_path, real_stat = root.Path, os.stat
+    monkeypatch.setattr(root, "Path", lambda *parts: made.append(parts) or real_path(*parts))
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: read.append(os.fspath(p)) or real_stat(p, *a, **k))
+    live, _unextracted = root._inventory()
+    monkeypatch.undo()
+    assert len(live) == 40 and len(made) < 10
+    assert all(read.count(str(tmp_path / rel)) == 1 for rel in live)
