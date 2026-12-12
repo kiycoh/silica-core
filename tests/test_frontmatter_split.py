@@ -42,18 +42,13 @@ def test_broken_yaml_is_unusable_but_preserved():
 
 
 # ---------------------------------------------------------------------------
-# The downstream writers inherit the guard they already had
+# The downstream readers inherit the guard they already had
 # ---------------------------------------------------------------------------
 
 SEQ_NOTE = "---\n- a\n- b\n---\n\nbody\n"
 
 
-
-
-
-
-def test_add_alias_leaves_a_non_mapping_note_untouched():
-    assert fm.add_alias(SEQ_NOTE, "AI") == SEQ_NOTE
+def test_aliases_of_a_non_mapping_note_is_empty():
     assert fm.aliases_of(SEQ_NOTE) == []
 
 

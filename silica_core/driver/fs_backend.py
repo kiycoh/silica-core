@@ -1083,29 +1083,6 @@ class ObsidianFSBackend(GraphIndexMixin):
             full_content = self._read_cached(path)
             self._patch_index(rel_path_str, full_content)
 
-    def set_prop(self, ref: NoteRef | str, name: str, value: Any, type_: str = "text") -> None:
-        """Set a frontmatter property on a note."""
-        path = self._resolve_path(ref)
-        if not path.exists():
-            raise RuntimeError(f"File not found: {path}")
-
-        # Contained before the read, for the reason append() gives: the write
-        # below resolves symlinks (atomic_write_bytes writes THROUGH them), so
-        # an unresolved boundary check here would rewrite a file outside.
-        content = path.read_text(encoding="utf-8")
-        data, delim, body = fm.split(content)
-
-        if data is None:
-            data = {}
-
-        data[name] = value
-
-        new_content = fm.dump(data, body)
-        atomic_write_bytes(path, new_content.encode("utf-8"))
-        self._body_cache.pop(str(path), None)
-
-
-
     def delete(self, ref: NoteRef | str) -> None:
         """Delete a note from the vault."""
         path = self._resolve_path(ref)

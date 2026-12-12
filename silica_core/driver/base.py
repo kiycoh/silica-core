@@ -187,8 +187,8 @@ class ObsidianDriver(Protocol):
     """Domain-typed interface to an Obsidian vault.
 
     Freshness contract (NORMATIVE from SILICA.md):
-      The Driver MUST declare read-after-write semantics. After a create/
-      set_prop/move, the Driver guarantees that the next read reflects the
+      The Driver MUST declare read-after-write semantics. After a create/move,
+      the Driver guarantees that the next read reflects the
       mutation. If the underlying cache updates asynchronously, the backend
       MUST wait/poll until settled. A method that doesn't respect the same
       freshness contract on both backends is a bug, not a difference.
@@ -288,10 +288,6 @@ class ObsidianDriver(Protocol):
 
     def append(self, ref: NoteRef | str, content: str) -> None:
         """Append content to an existing note."""
-        ...
-
-    def set_prop(self, ref: NoteRef | str, name: str, value: Any, type_: str = "text") -> None:
-        """Set a frontmatter property on a note."""
         ...
 
     def delete(self, ref: NoteRef | str) -> None:

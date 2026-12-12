@@ -442,10 +442,6 @@ class ObsidianWSBackend(GraphIndexMixin):
         if self._is_graph_built and path in self._graph:
             self._add_link_edges(path, content)
 
-    def set_prop(self, ref: NoteRef | str, name: str, value: Any, type_: str = "text") -> None:
-        path = self._path_arg(ref)
-        self._rpc("set_prop", path=path, name=name, value=value, type=type_)
-
     def move(self, ref: NoteRef | str, to: str) -> None:
         path = self._path_arg(ref)
         # The row follows the file, same as the fs backend. The referrers Obsidian

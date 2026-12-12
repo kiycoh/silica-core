@@ -2,7 +2,6 @@
 # Copyright (C) 2026 Alessandro Carosia
 
 import re
-import unicodedata
 import yaml
 
 FM_RE = re.compile(r'^---\s*\n(.*?)\n---\s*\n', re.DOTALL)
@@ -91,68 +90,3 @@ def documents_in(content):
     if not isinstance(raw, (list, tuple)):
         return []
     return [str(x).strip() for x in raw if str(x).strip()]
-
-
-def add_alias(content, alias):
-    """Add `alias` to a note's `aliases:`, idempotently. Returns the new content.
-
-    Unchanged when the alias is already declared (case-insensitively), when it
-    equals nothing, or when frontmatter is present but unparseable (never
-    destroy what we cannot round-trip). A note without frontmatter gains a
-    minimal one. The singular `alias:` spelling is folded into `aliases:`, the
-    key Obsidian and aliases_of() both read.
-    """
-    alias = str(alias or '').strip()
-    if not alias:
-        return content
-    data, raw, body = split(content)
-    if data is None:
-        if raw is not None:          # present but unusable as properties
-            return content
-        data, body = {}, content
-    current = aliases_of(content)
-    if alias.lower() in {a.lower() for a in current}:
-        return content
-    data.pop('alias', None)
-    data['aliases'] = current + [alias]
-    return dump(data, body)
-
-def clean_tag(t):
-    """Canonical tag normalizer (moved from templates.py — single source of truth)."""
-    # Strip a leading list-ordinal ("1. ", "2) ") but not a digit fused to a word:
-    # require a separator + space so "3d"/"2fa"/"3D-Printing" keep their leading digit.
-    t = re.sub(r'^\d+[.\)]\s+', '', str(t))
-    t = t.lower()
-    # Transliterate accented chars to ASCII (à→a, ì→i) instead of deleting them:
-    # on an Italian vault the old strip truncated "scalabilità"→"scalabilit".
-    t = unicodedata.normalize('NFKD', t).encode('ascii', 'ignore').decode('ascii')
-    t = re.sub(r'[^a-z0-9\s-]', '', t)
-    t = re.sub(r'[\s_]+', '-', t)
-    return t.strip('-')
-
-def _ensure_tag_list(raw):
-    """Coerce raw tags value into a list, splitting CSV scalars."""
-    if not raw:
-        return []
-    if isinstance(raw, str):
-        # Detect inline-CSV scalar: "a, b, c" → ["a", "b", "c"]
-        if "," in raw:
-            return [s.strip() for s in raw.split(",") if s.strip()]
-        return [raw]
-    return list(raw)
-
-def lint_tags(data):
-    issues = []
-    tags = _ensure_tag_list((data or {}).get('tags'))
-    for t in tags:
-        ct = clean_tag(t)
-        if ct != str(t):
-            issues.append(f"tag '{t}' not normalized -> '{ct}'")
-        if not ct:
-            issues.append(f"tag '{t}' is empty after normalization")
-    return issues
-
-def dump(data, body):
-    """Re-emit a full note: --- yaml --- + blank line + body."""
-    fm = yaml.safe_dump(data, allow_unicode=True, sort_keys=False).strip()
-    return f"---\n{fm}\n---\n\n{body.lstrip()}"
