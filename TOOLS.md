@@ -323,7 +323,8 @@ the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
 run while the search stayed lexical: `off` (no embedder named),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval
-local-hybrid`, what the plugin and `silica-core setup` run, potion in-process, lexical meanwhile),
+local-hybrid`, what the plugin and `silica-core setup` run, potion in-process, lexical meanwhile;
+when they are already on disk and only have to be loaded, a start's first searches wait for them, 3 s in all),
 `no_vectors` (run `silica-core index --embed`), `consent_required` (the host
 below), `failed` (what the endpoint or the warm-up answered, in `hint`).
 

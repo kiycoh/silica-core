@@ -211,7 +211,8 @@ for anything else. The server serves the folder the client opens in;
 Every written block, and the Claude Code plugin, run `silica-core mcp --retrieval
 local-hybrid`: `potion-retrieval-32M` in the server process, index and
 vectors built in the background at start, the search lexical and `dense:
-warming` until they land. Nothing leaves the machine; the one download is
+warming` until they land; on later starts the first search waits up to 3 s for
+the vectors on disk. Nothing leaves the machine; the one download is
 the model, once. `npx skills add kiycoh/silica-core` installs the skills (the one
 that tells an agent when to reach for the tools, and five that explain,
 summarize, compare, schematize and diagram from the indexed documents), and

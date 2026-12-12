@@ -93,6 +93,14 @@ POTION = "model2vec/minishlab/potion-retrieval-32M"
 # `state` is the warm-up: off (never started), warming, ready, failed (`hint`)
 _MODE: dict[str, Any] = {"retrieval": "lexical", "state": "off"}
 _LEXICAL = threading.Event()  # the warm-up's lexical phase is on disk
+_SETTLED = threading.Event()  # the warm-up is over: ready or failed
+# Seconds a start's first searches wait, in all, for vectors already on disk.
+# With them built, the plugin's server was ready 2.5 to 3.4 s after its process
+# started, on 5,577 documents (2026-12-12), and an agent with nobody in front of
+# it asks sooner: `claude -p` at about 2 s, six first searches of six lexical.
+# Measure again on the first root past 10,000 documents.
+VECTORS_WAIT_S = 3.0
+_wait_until: float | None = None
 
 
 def set_retrieval(mode: str) -> None:
@@ -105,6 +113,7 @@ def set_retrieval(mode: str) -> None:
     _MODE.clear()
     _MODE.update(retrieval=mode, state="off")
     _LEXICAL.clear()
+    _forget_wait()
     if mode == "local-hybrid":
         CONFIG.embedding_base_url = ""
         if not _local_model():
@@ -128,10 +137,30 @@ def wait_lexical(timeout: float | None = None) -> None:
         _LEXICAL.wait(timeout)
 
 
+def _forget_wait() -> None:
+    global _wait_until
+    _wait_until = None
+    _SETTLED.clear()
+
+
+def wait_vectors() -> None:
+    """Block while the warm-up loads vectors that are already on disk, until
+    VECTORS_WAIT_S after the first search that asked. Vectors still to build are
+    not waited for: that takes minutes, and the search says `warming`. One
+    deadline for all and not one a search, or a folder whose load outlasts it
+    would pay it at every search."""
+    global _wait_until
+    if _MODE["state"] != "warming" or load() is None:
+        return
+    if _wait_until is None:
+        _wait_until = time.monotonic() + VECTORS_WAIT_S
+    _SETTLED.wait(max(0.0, _wait_until - time.monotonic()))
+
+
 def warm_up() -> threading.Thread:
     """Build the index, then its vectors, in a background thread: lexical
-    search serves as soon as the first phase lands, `dense` says `warming`
-    until the second does, `failed` with the reason if either breaks."""
+    search serves as soon as the first phase lands (`wait_vectors` apart), `dense` says
+    `warming` until the second does, `failed` with the reason if either breaks."""
     import silica_core.core as core
 
     def run() -> None:
@@ -150,7 +179,9 @@ def warm_up() -> threading.Thread:
                 _MODE.update(state="ready")
         finally:
             _LEXICAL.set()
+            _SETTLED.set()
 
+    _forget_wait()
     _MODE.pop("hint", None)
     _MODE["state"] = "warming"
     t = threading.Thread(target=run, name="silica-warm-up", daemon=True)
