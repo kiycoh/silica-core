@@ -33,7 +33,7 @@ from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
 from silica_core.kernel.recall import paths as _paths
 from silica_core.kernel.recall.lexical import TOKENIZER_VERSION, LexicalStore, ScopedStore, _tokens, get_store
-from silica_core.kernel.recall.rerank import _query_terms, best_window_spans
+from silica_core.kernel.recall.rerank import _WINDOW_CHARS, _query_terms, best_window_spans
 from silica_core.tools import tool
 
 K1, B = 1.5, 0.75
@@ -1258,8 +1258,13 @@ def _embed_units(rel: str) -> list[tuple[int, str]]:
         parts = _sections_of(rel)[1]
     except OSError:
         return []
-    stem = rel[:-len(Path(rel).suffix)] if _is_code(rel) else Path(rel).stem
-    return [(off, embeddings.unit_text(stem, title, part)) for off, part, _tf, dl, title in parts if dl >= 3]
+    return [(off, embeddings.unit_text(_stem(rel), title, part)) for off, part, _tf, dl, title in parts if dl >= 3]
+
+
+def _stem(rel: str) -> str:
+    """What names a document in front of its sections, for the embedder and
+    the reranker alike: a code file by its path, so two `utils` differ."""
+    return rel[:-len(Path(rel).suffix)] if _is_code(rel) else Path(rel).stem
 
 
 # ---------------------------------------------------------------------------
@@ -1894,6 +1899,12 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                                                         key=lambda kv: (-kv[1], kv[0]))])
         fused_secs = _rrf(sec_lists)
         order = sorted(fused_secs, key=lambda key: (-fused_secs[key], key[0], key[1]))
+    from silica_core import rerank
+    rerank_leg: dict[str, Any] | None = None  # off, the reply has no `rerank` key: byte for byte the one before the pass
+    rerank_scores: dict[tuple[str, int], float] = {}
+    if rerank.enabled():
+        order, rerank_leg, rerank_scores = _reranked(query, order, max(k, CONFIG.rerank_pool), scored, text_all,
+                                                     weights)
     hits: list[dict] = []
     seen: dict[str, int] = {}
     versions: dict[str, str] = {}  # the hash silica_read checks, from the text already in hand
@@ -1920,6 +1931,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             hit["span"] = [first, first + part.rstrip("\n").count("\n")]
         if key in dense_secs:
             hit["dense"] = round(dense_secs[key], 3)
+        if key in rerank_scores:
+            hit["rerank_score"] = round(rerank_scores[key], 3)
         if path.lower().endswith(".md"):
             # A converted note quotes its original as it was: when the PDF was
             # replaced since, the hit says so before anything is cited, not
@@ -1954,8 +1967,40 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             **({"terms_absent_in_scope": absent_in_scope} if scope and not scoped else {}),
             "scope": visible,
             "dense": leg,
+            **({"rerank": rerank_leg} if rerank_leg else {}),
             # the counts (notes, pending, stale paths) are the whole root's
             "index": {"state": state["state"]} if scoped else state}
+
+
+def _reranked(query: str, order: list[tuple[str, int]], pool: int,
+              scored: dict[tuple[str, int], tuple[float, str, set, str]], text_all: str,
+              weights: dict[str, float]) -> tuple[list[tuple[str, int]], dict[str, Any], dict[tuple[str, int], float]]:
+    """`order` with its first `pool` sections reordered by the cross-encoder
+    and the rest behind them as they were, the reply's `rerank`, and each
+    sent section's score. The pool is cut before `per_doc`, so the hit loop
+    applies it to the new order as to the old. Each section goes as
+    `<stem> › <heading>` and its `_WINDOW_CHARS` window densest in the
+    query's words: the cross-encoder's measured budget, unsnapped as the
+    kernel benchmarked it, where the hit's own window is the caller's width."""
+    from silica_core import embeddings, rerank
+    if host := rerank.refused_host():
+        return order, {"ran": False, "why": f"SILICA_RERANK_BASE_URL names {host}, not this machine: "
+                       "the reranker runs on loopback only, so nothing was sent"}, {}
+    head = order[:pool]
+    if not head:
+        return order, {"ran": False, "why": "no section ranked, nothing to rerank"}, {}
+    docs = []
+    for path, off in head:
+        _score, part, _matched, title = scored[(path, off)]
+        docs.append(embeddings.unit_text(_stem(path), title, best_window_spans(part, text_all, _WINDOW_CHARS, 1, weights)[0][1]))
+    try:
+        got = rerank.scores(query, docs)
+    except Exception as e:  # down, slow, refused or malformed: the fused order is still a right answer, and the reply says why
+        return order, {"ran": False, "why": f"rerank failed, fused order kept: {type(e).__name__}: {e}"}, {}
+    by_score = sorted(range(len(head)), key=lambda i: -got[i])  # stable: a tie keeps the fused order
+    return ([head[i] for i in by_score] + order[len(head):],
+            {"ran": True, "model": CONFIG.rerank_model, "pool": len(head)},
+            {head[i]: got[i] for i in range(len(head))})
 
 
 def _listed(source: str, score: float, matched: set, members: dict[str, None], texts: dict[str, str],

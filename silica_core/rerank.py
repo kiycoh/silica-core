@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Alessandro Carosia
+
+"""The rerank extension: a cross-encoder that reads the query and each of a
+search's fused sections together and reorders them, from a Jina/Cohere-shaped
+rerank endpoint (llama-server started with `--reranking` serves one).
+
+Off until `SILICA_RERANK_BASE_URL` names an endpoint. The URL is a base the
+path is appended to, as `SILICA_EMBEDDING_BASE_URL` is: the documented base
+`http://127.0.0.1:1241/v1` posts to `/v1/rerank`, the path Jina and Cohere
+use, which llama-server serves beside its bare `/rerank`, so one base works
+for llama-server and any Jina-compatible server alike.
+
+Loopback only, with no consent path like the embeddings' one: those send a
+note once at index time, this would send the query and up to
+`SILICA_RERANK_POOL` windows of the user's notes on every search. A
+non-loopback base is refused before anything is sent, and the reply says so.
+
+The windowing lives in kernel/recall/rerank.py; this module is only the
+client, because the kernel makes no network call (pyproject's import-linter
+contract).
+"""
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlsplit
+
+from silica_core.config import CONFIG
+from silica_core.embeddings import _LOCAL_HOSTS
+
+# A search waits on this call. A pool of 20 windows of 800 characters is
+# ~5k tokens; past 10 s the reranker is treated as down and the fused order
+# is served, so a stuck server slows each search by 10 s at most.
+_TIMEOUT_S = 10.0
+
+
+def enabled() -> bool:
+    return bool(CONFIG.rerank_base_url.strip())
+
+
+def refused_host() -> str | None:
+    """What a non-loopback base names, or None for loopback. Fails closed: a
+    base whose host does not parse is refused, not taken for this machine
+    (embeddings.remote_host reads an empty host as local)."""
+    base = CONFIG.rerank_base_url.strip()
+    host = (urlsplit(base).hostname or "").lower()
+    return None if host in _LOCAL_HOSTS else (host or base)
+
+
+def _post(url: str, body: dict) -> Any:
+    import httpx
+
+    r = httpx.post(url, json=body, timeout=_TIMEOUT_S)
+    r.raise_for_status()
+    return r.json()
+
+
+def scores(query: str, documents: list[str]) -> list[float]:
+    """One relevance score per document, in the order given, never the
+    answer's order. Raises on a refused, slow or malformed answer, one that
+    skips a document included: the caller keeps the order it had."""
+    reply = _post(CONFIG.rerank_base_url.strip().rstrip("/") + "/rerank",
+                  {"model": CONFIG.rerank_model, "query": query, "documents": documents,
+                   "top_n": len(documents)})
+    if not isinstance(reply, dict) or not isinstance(reply.get("results"), list):
+        raise ValueError(f"the reranker answered no results list: {str(reply)[:200]}")
+    out: dict[int, float] = {}
+    for row in reply["results"]:
+        i = row.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(documents):
+            raise ValueError(f"the reranker answered index {i!r} for {len(documents)} documents")
+        out[i] = float(row["relevance_score"])
+    if len(out) != len(documents):
+        raise ValueError(f"the reranker scored {len(out)} of {len(documents)} documents")
+    return [out[i] for i in range(len(documents))]
