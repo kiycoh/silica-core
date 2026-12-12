@@ -1911,7 +1911,10 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                "version": versions.setdefault(path, _version(texts[path])),
                "score": round(score, 2), "matched_terms": sorted(matched),
                "coverage": round(sum(known[t] for t in matched) / mass, 2),
-               "window": window}
+               # PDFium ends a PDF's lines with CRLF. Changed here and not in the kept
+               # text, whose offsets the page map and the vectors on disk are written in.
+               # The second: a window cut between the two characters.
+               "window": window.replace("\r\n", "\n").removesuffix("\r")}
         if _is_code(path):  # the unit's lines, for a read of the whole symbol
             first = texts[path].count("\n", 0, off) + 1
             hit["span"] = [first, first + part.rstrip("\n").count("\n")]

@@ -210,3 +210,15 @@ def test_a_page_pdfium_cannot_open_does_not_stop_the_index(tmp_path, monkeypatch
 
     monkeypatch.setattr(pdfium.PdfDocument, "__getitem__", broken)
     assert convert.drawn_pages(tmp_path / "a.pdf", [2, 3]) == [2, 3]
+
+
+def test_a_hit_on_a_pdf_quotes_it_with_the_line_ends_a_read_gives(root, tmp_path):
+    """PDFium ends a line with CRLF; a caller that quotes the window must find it in the read."""
+    (tmp_path / "two.pdf").write_bytes(pdf_bytes(["The creditor served\nthe injunction in March."]))
+    root.build_index()
+    window = root.search("creditor injunction")["hits"][0]["window"]
+    assert "\r" not in window and "served\nthe injunction" in window
+    assert window.strip() in root.read("two.pdf")["text"]
+    # a window as wide as the first line and its CR ends between the two characters
+    cut = [root.search("creditor", width=w)["hits"][0]["window"] for w in range(10, 40)]
+    assert not [w for w in cut if "\r" in w]
