@@ -168,7 +168,7 @@ note that names no source holds its own text and stays a hit.
 
 Reply: `{query, hits: [{path, section, line, version, score, matched_terms, coverage, window, source?, source_state?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
-terms_absent_in_scope?, scope: {folder, docs, unconverted, failed}, index}`.
+terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index
@@ -178,7 +178,9 @@ terms_absent_in_scope?, scope: {folder, docs, unconverted, failed}, index}`.
   failed). A relevant document among those never ranks;
   `silica_files(status=…)` and `unreadable()` name them. Until 2026-11-04
   `unconverted` counted only the PDFs found empty, and a folder of `.docx`
-  contracts read `docs 0, unconverted 0`. The paths are not in the reply:
+  contracts read `docs 0, unconverted 0`. `unread_pages` counts the pages of
+  the documents it did index that hold a scan and no text, as `silica_files`
+  does, and is absent when there are none. The paths are not in the reply:
   through this surface deepseek-v4-flash-0731 called such a folder silent
   in 0 of 20 turns even with that 0 and no path named, because it asks
   `silica_files` itself, so naming them fixed nothing measurable (probe p1,

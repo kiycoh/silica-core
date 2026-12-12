@@ -166,3 +166,59 @@ def test_what_a_page_prints_cannot_hide_or_fake_a_marker(root, tmp_path, capsys,
     body = (tmp_path / "odd.md").read_text(encoding="utf-8").split("---\n", 2)[2].strip()
     assert body == ("<!-- p. 1 -->\n\\~~~~~~~~\n\n<!-- p. 2 -->\n&lt;!-- p. 9 -->\n\n<!-- p. 3 -->\n\\~~~~~~~~")
     assert "p. 9" in root.read("odd.pdf", section="p. 2")["text"] and "error" in root.read("odd.pdf", section="p. 9")
+
+
+def test_a_search_counts_the_pages_it_could_not_rank_as_the_listing_does(root, tmp_path, capsys, monkeypatch):
+    """`unconverted` is a PDF with no text at all: a notice of service scanned
+    into a typed act was missing from the one reply a caller always reads."""
+    from silica_core.config import CONFIG
+
+    assert root.search("damages")["scope"]["unread_pages"] == {"files": 1, "pages": 2} == root.files()["unread_pages"]
+    assert root._run_search("damages", within=["act.pdf"])["scope"]["unread_pages"] == {"files": 1, "pages": 2}
+    assert "unread_pages" not in root._run_search("typed", within=["typed.pdf"])["scope"], "nothing outside the list is counted"
+
+    # a note an import wrote says it of itself, and the pair is one document
+    monkeypatch.setattr(CONFIG, "pdf_provider", "pdfium")
+    _import(tmp_path, capsys, "act.pdf")
+    assert root.search("damages")["scope"]["unread_pages"] == {"files": 1, "pages": 2}
+
+    (tmp_path / "act.md").unlink()
+    (tmp_path / "act.pdf").unlink()
+    assert "unread_pages" not in root.search("page")["scope"]
+
+
+def test_an_index_built_before_the_count_gets_it_at_the_next_search(root):
+    meta = root._load_meta()
+    del meta["unread_pages"]
+    root._paths.atomic_write_bytes(root._meta_path(), root.orjson.dumps(meta))
+    assert root.search("damages")["scope"]["unread_pages"] == {"files": 1, "pages": 2}
+
+
+def test_a_page_pdfium_cannot_open_does_not_stop_the_index(tmp_path, monkeypatch):
+    """A reader of the host's can give the text of a PDF with a broken page."""
+    import pypdfium2 as pdfium
+
+    from silica_core.sources import convert
+
+    (tmp_path / "a.pdf").write_bytes(pdf_bytes(["Typed.", None, None]))
+    real = pdfium.PdfDocument.__getitem__
+
+    def broken(self, i):
+        if i == 1:
+            raise pdfium.PdfiumError("Failed to load page.")
+        return real(self, i)
+
+    monkeypatch.setattr(pdfium.PdfDocument, "__getitem__", broken)
+    assert convert.drawn_pages(tmp_path / "a.pdf", [2, 3]) == [2, 3]
+
+
+def test_a_hit_on_a_pdf_quotes_it_with_the_line_ends_a_read_gives(root, tmp_path):
+    """PDFium ends a line with CRLF; a caller that quotes the window must find it in the read."""
+    (tmp_path / "two.pdf").write_bytes(pdf_bytes(["The creditor served\nthe injunction in March."]))
+    root.build_index()
+    window = root.search("creditor injunction")["hits"][0]["window"]
+    assert "\r" not in window and "served\nthe injunction" in window
+    assert window.strip() in root.read("two.pdf")["text"]
+    # a window as wide as the first line and its CR ends between the two characters
+    cut = [root.search("creditor", width=w)["hits"][0]["window"] for w in range(10, 40)]
+    assert not [w for w in cut if "\r" in w]
