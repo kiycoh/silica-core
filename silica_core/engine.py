@@ -42,6 +42,11 @@ class EngineSettings:
     index_code: bool
     # documents a search refreshes inline before answering (core.STALE_BUDGET)
     stale_budget: int = 50
+    # Defaults, unlike the embedder's: off for a host that names no reranker,
+    # whatever the process's environment says (config.py has the why of 20).
+    rerank_base_url: str = ""
+    rerank_model: str = "bge-reranker-v2-m3"
+    rerank_pool: int = 20
 
     @classmethod
     def from_env(cls) -> EngineSettings:
