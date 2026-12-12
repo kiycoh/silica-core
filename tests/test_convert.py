@@ -614,25 +614,36 @@ def _pages(*pages) -> dict:
 
 
 def test_a_scanned_page_mineru_took_for_headers_is_put_back_where_it_was():
-    assert conv._with_lost_pages(_ACT_MD, _pages(*_ACT)) == _ACT_MD.replace(
-        "Importo dovuto.", "Importo dovuto.\n\nRelata di notifica\n\nNumero della cartella 117")
-    last = conv._with_lost_pages("Importo dovuto.\n", _pages(_ACT[1], _ACT[2]))
-    assert last == "Importo dovuto.\n\nRelata di notifica\n\nNumero della cartella 117\n"
-    first = conv._with_lost_pages("Importo dovuto.\n", _pages(_ACT[2], _ACT[1]))
-    assert first == "Relata di notifica\n\nNumero della cartella 117\n\nImporto dovuto.\n"
+    lost = "Relata di notifica\n\nNumero della cartella 117"
+    assert conv._by_page(_ACT_MD, _pages(*_ACT)) == (
+        "<!-- p. 1 -->\n## Cartella di pagamento\n\n| Ente | Riscossione |\n\n"
+        f"<!-- p. 2 -->\nImporto dovuto.\n\n<!-- p. 3 -->\n{lost}\n\n<!-- p. 4 -->\nIl debitore.\n")
+    assert conv._by_page(_ACT_MD, _pages(*_ACT), marked=False) == _ACT_MD.replace("dovuto.", f"dovuto.\n\n{lost}")
+    for md, pages, there in (("Importo dovuto.\n", (_ACT[1], _ACT[2]), f"Importo dovuto.\n\n{lost}\n"),
+                             ("Importo dovuto.\n", (_ACT[2], _ACT[1]), f"{lost}\n\nImporto dovuto.\n")):
+        assert conv._by_page(md, _pages(*pages), marked=False) == there
 
 
 def test_a_document_of_nothing_but_such_pages_keeps_every_word():
     two = [_block("header", "Relata di notifica"), _block("header", "Cartella 118")]
-    assert conv._with_lost_pages("", _pages(_ACT[2][:2], two)) == (
-        "Relata di notifica\n\nNumero della cartella 117\n\nRelata di notifica\n\nCartella 118\n")
+    assert conv._by_page("", _pages(_ACT[2][:2], two)) == (
+        "<!-- p. 1 -->\nRelata di notifica\n\nNumero della cartella 117\n\n"
+        "<!-- p. 2 -->\nRelata di notifica\n\nCartella 118\n")
+
+
+def test_a_page_that_goes_on_with_a_sentence_is_marked_at_its_first_new_paragraph():
+    pages = _pages([_block("text", "The tenant shall")], [_block("text", "pay the rent."), _block("text", "Clause 2.")])
+    assert conv._by_page("The tenant shall pay the rent.\n\nClause 2.\n", pages) == (
+        "<!-- p. 1 -->\nThe tenant shall pay the rent.\n\n<!-- p. 2 -->\nClause 2.\n")
 
 
 def test_running_headers_page_numbers_and_figures_change_nothing():
     book = [[_block("header", "Chapter 3"), _block("text", "Prose."), _block("page_number", "12")],
             [_block("header", "Chapter 3"), _block("page_number", "13")],   # a blank verso
             [{**_block("image", ""), "image_source": "images/a.jpg"}, _block("header", "A plate")], []]
-    assert conv._with_lost_pages("Prose.\n\n![](images/a.jpg)\n", _pages(*book)) == "Prose.\n\n![](images/a.jpg)\n"
+    md = "Prose.\n\n![](images/a.jpg)\n"
+    assert conv._by_page(md, _pages(*book), marked=False) == md
+    assert conv._by_page(md, _pages(*book)) == "<!-- p. 1 -->\nProse.\n\n<!-- p. 3 -->\n![](images/a.jpg)\n"
 
 
 def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeypatch):

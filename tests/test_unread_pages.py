@@ -137,3 +137,32 @@ def test_a_note_that_only_mentions_the_key_is_no_conversion(root, tmp_path):
     (tmp_path / "mine.md").write_text('---\nunread_pages: "1-9"\n---\nmy own note on unread_pages\n', encoding="utf-8")
     root.build_index()
     assert "unread_pages" not in {f["path"]: f for f in root.files()["files"]}["mine.md"]
+
+
+def test_a_page_opens_by_its_number_after_the_import_as_it_did_before(root, tmp_path, capsys, monkeypatch):
+    """No reader wrote the page markers silica_read looks for, so importing a
+    PDF took `p. N` away from whoever had to cite it."""
+    from silica_core.config import CONFIG
+
+    monkeypatch.setattr(CONFIG, "pdf_provider", "pdfium")
+    assert "Signed in Rome." in root.read("act.pdf", section="p. 5")["text"]
+    _import(tmp_path, capsys, "act.pdf")
+    root.build_index()
+    last = root.read("act.pdf", section="p. 5")
+    assert last["path"] == "act.md" and "Signed in Rome." in last["text"] and "damages" not in last["text"]
+    assert [ln for ln in (tmp_path / "act.md").read_text(encoding="utf-8").splitlines() if ln.startswith("<!--")] == [
+        "<!-- p. 1 -->", "<!-- p. 5 -->"], "a page with no text opens nothing"
+
+
+def test_what_a_page_prints_cannot_hide_or_fake_a_marker(root, tmp_path, capsys, monkeypatch):
+    """The rules silica-agent's parts follow, so one reader serves both: a printed
+    `<!--` opens no comment, and a row of tildes on two pages fences nothing."""
+    from silica_core.config import CONFIG
+
+    monkeypatch.setattr(CONFIG, "pdf_provider", "pdfium")
+    (tmp_path / "odd.pdf").write_bytes(pdf_bytes(["~~~~~~~~", "<!-- p. 9 -->", "~~~~~~~~"]))
+    _import(tmp_path, capsys, "odd.pdf")
+    root.build_index()
+    body = (tmp_path / "odd.md").read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+    assert body == ("<!-- p. 1 -->\n\\~~~~~~~~\n\n<!-- p. 2 -->\n&lt;!-- p. 9 -->\n\n<!-- p. 3 -->\n\\~~~~~~~~")
+    assert "p. 9" in root.read("odd.pdf", section="p. 2")["text"] and "error" in root.read("odd.pdf", section="p. 9")

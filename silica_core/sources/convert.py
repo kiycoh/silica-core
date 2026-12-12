@@ -873,6 +873,17 @@ def _normalise_line(text: str) -> str:
     return re.sub(r"\W+", " ", text).strip().lower()
 
 
+# A printed line CommonMark would read as a heading or a fence. Two rows of
+# tildes on two pages fenced off every page marker between them (silica-agent's
+# library.py, 2026-11-28, whose rule this is: one reader serves both notes).
+_PRINTED_STRUCTURE = re.compile(r"^( {0,3})(#{1,6}(?=[ \t]|$)|`{3,}|~{3,})")
+
+
+def _printed(line: str) -> str:
+    """A text layer's line as the text it is: no heading, no fence, no comment."""
+    return _PRINTED_STRUCTURE.sub(r"\1\\\2", line.replace("<!--", "&lt;!--"))
+
+
 def _pdf_markdown(pages: list[list[tuple[str, float]]], toc: list[tuple[int, str, int]]) -> str:
     """Page lines → markdown with headings.
 
@@ -912,9 +923,11 @@ def _pdf_markdown(pages: list[list[tuple[str, float]]], toc: list[tuple[int, str
                     marks[j] = depth
         out: list[str] = list(lead)
         for j, t in enumerate(texts):
-            out.append(f"\n{'#' * marks[j]} {t}\n" if j in marks else t)
-        blocks.append("\n".join(out))
-    md = "\n\n".join(b for b in blocks if b.strip())
+            out.append(f"\n{'#' * marks[j]} {t}\n" if j in marks else _printed(t))
+        if any(line.strip() for line in out):
+            # The marker silica_read opens a page by: the text layer had pages, and the note must not lose them.
+            blocks.append(f"<!-- p. {i + 1} -->\n" + "\n".join(out).lstrip("\n"))
+    md = "\n\n".join(blocks)
     return re.sub(r"\n{3,}", "\n\n", md).strip("\n") + ("\n" if md.strip() else "")
 
 
@@ -1861,43 +1874,60 @@ def _has_mineru_kit() -> bool:
 _MINERU4_MARGIN = ("header", "footer", "page_number", "aside_text")
 
 
-def _with_lost_pages(md: str, content: dict) -> str:
-    """`md` with the pages mineru 4 read and then dropped, each after the page
-    before it. On a short scanned page it labels every block a header, and its
-    markdown has no headers: of 58 scanned pages of mock court papers, 30 came
-    out empty and a one-page pay slip as no text at all (4.0.12, 2026-12-12).
-    A page with anything else on it is left as it is, and so is a margin line
-    that such a page carries too: on a blank verso it is the running header.
+# What may stand between the start of a markdown block and its text: heading, quote, list and figure syntax.
+_BLOCK_LEAD = re.compile(r"[\s#>*+$!\[\](\-]*(?:\d+[.)]\s*)?")
 
-    shortcut: a page is placed after the last text of the pages before it found
-    in `md`; text mineru joins across pages is not found and can place it early.
+
+def _by_page(md: str, content: dict, marked: bool = True) -> str:
+    """`md` with a page marker before each page (`marked`), and with the pages
+    mineru 4 read and then dropped, each in its place. On a short scanned page
+    it labels every block a header, and its markdown has no headers: of 58
+    scanned pages of mock court papers, 30 came out empty and a one-page pay
+    slip as no text at all (4.0.12, 2026-12-12). A page with anything else on
+    it is left as it is, and so is a margin line that such a page carries too:
+    on a blank verso it is the running header.
+
+    shortcut: pages are found again by looking for their blocks' text in `md`,
+    in order. Where mineru joined a paragraph or a table across two pages, the
+    later page is marked at its next block of its own, and one that has none is
+    read under the page before; place by its middle_json if a citation needs it.
     """
-    pages = [[(b.get("type") in _MINERU4_MARGIN, (b.get("content") or "").strip(), b)
-              for b in page.get("blocks") or []] for page in content.get("pages") or []]
+    pages = [(page.get("page_idx", i) + 1,
+              [(b.get("type") in _MINERU4_MARGIN, (b.get("content") or b.get("image_source") or "").strip(), b.get("type"))
+               for b in page.get("blocks") or []]) for i, page in enumerate(content.get("pages") or [])]
 
-    def shown(page: list) -> bool:
-        return any(not margin and (text or b.get("image_source")) for margin, text, b in page)
+    def shown(blocks: list) -> bool:
+        return any(text and not margin for margin, text, _ in blocks)
 
     def shape(text: str) -> str:
         return re.sub(r"\d+", "#", text)  # "Page 3 of 9" is one running line
 
-    running = {shape(text) for page in pages if shown(page) for margin, text, _ in page if margin}
+    running = {shape(text) for _, blocks in pages if shown(blocks) for margin, text, _ in blocks if margin}
+    md = f"{md.strip()}\n\n" if md.strip() else ""
+    put: list[tuple[int, str]] = []  # (offset in md, what goes before it), in page order
     at = 0
-    for page in pages:
-        if shown(page):
-            for margin, text, _ in page:
-                if not margin and text and (hit := md.find(text, at)) >= 0:
-                    at = hit + len(text)
+    for number, blocks in pages:
+        mark = f"<!-- p. {number} -->\n" if marked else ""
+        if not shown(blocks):
+            lost = "\n\n".join(text for _, text, kind in blocks
+                               if text and kind != "page_number" and shape(text) not in running)
+            if lost:
+                put.append((md.index("\n\n", at) + 2 if at else 0, f"{mark}{lost}\n\n"))
             continue
-        lost = "\n\n".join(text for _, text, b in page
-                           if text and b.get("type") != "page_number" and shape(text) not in running)
-        if not lost:
-            continue
-        end = md.find("\n\n", at) if at else 0
-        before, after = (md, "") if end < 0 else (md[:end], md[end:].lstrip("\n"))
-        head = f"{before.rstrip()}\n\n{lost}" if before.strip() else lost
-        md, at = f"{head}\n\n{after}" if after else f"{head}\n", len(head)
-    return md
+        for margin, text, _ in blocks:
+            if margin or not text or (hit := md.find(text, at)) < 0:
+                continue
+            start = md.rfind("\n\n", 0, hit)
+            start = start + 2 if start >= 0 else 0
+            if mark and _BLOCK_LEAD.fullmatch(md, start, hit):
+                put.append((start, mark))
+                mark = ""
+            at = hit + len(text)
+    out, done = [], 0
+    for offset, text in put:
+        out += [md[done:offset], text]
+        done = offset
+    return "".join([*out, md[done:]]).strip("\n") + "\n"
 
 
 def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
@@ -1929,7 +1959,8 @@ def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
     md = md_path.read_text(encoding="utf-8", errors="replace")
     pages = out / "structured_content.json"
     if pages.is_file():  # every 4.0.12 zip has it; a later one without it still gives its markdown
-        md = _with_lost_pages(md, json.loads(pages.read_text(encoding="utf-8")))
+        # A sheet or a slide is not a page silica_read opens by number, and a photo has one.
+        md = _by_page(md, json.loads(pages.read_text(encoding="utf-8")), marked=src.suffix.lower() == ".pdf")
     return md, out / "images"
 
 
