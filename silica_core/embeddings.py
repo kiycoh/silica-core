@@ -118,6 +118,8 @@ def set_retrieval(mode: str) -> None:
         CONFIG.embedding_base_url = ""
         if not _local_model():
             CONFIG.embedding_model = POTION
+            # they were written for the model just replaced, and potion wants none
+            CONFIG.embedding_doc_prefix = CONFIG.embedding_query_prefix = ""
 
 
 def warmup_state() -> dict[str, Any]:
