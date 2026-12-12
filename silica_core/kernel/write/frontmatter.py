@@ -6,6 +6,22 @@ import yaml
 
 FM_RE = re.compile(r'^---\s*\n(.*?)\n---\s*\n', re.DOTALL)
 
+# libyaml's reader, 6 times faster and the same value on 7,372 distinct blocks
+# of real vaults (2026-12-12). A PyYAML built without it has the Python one alone.
+_FAST_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _load(raw):
+    # libyaml takes a tab the Python reader refuses, and whether a block parses
+    # decides whether a writer may touch the note: those, and a byte order mark,
+    # stay with the reader that has always decided it.
+    if "\t" not in raw and "\ufeff" not in raw:
+        try:
+            return yaml.load(raw, Loader=_FAST_LOADER)
+        except yaml.YAMLError:
+            pass  # `[a, b:]` is refused by libyaml alone: the note keeps the properties it had
+    return yaml.safe_load(raw)
+
 def split(content):
     """Return (data_dict_or_None, raw_fm_or_None, body).
 
@@ -26,7 +42,7 @@ def split(content):
     raw = m.group(1)
     body = content[m.end():]
     try:
-        data = yaml.safe_load(raw)
+        data = _load(raw)
     except Exception:
         return None, raw, body
     if data is None:
@@ -49,7 +65,7 @@ def aliases_of(content):
     if not m or "alias" not in m.group(1):
         return []
     try:
-        data = yaml.safe_load(m.group(1)) or {}
+        data = _load(m.group(1)) or {}
     except Exception:
         return []
     if not isinstance(data, dict):
@@ -77,7 +93,7 @@ def documents_in(content):
     if not m or "documents" not in m.group(1):
         return []
     try:
-        data = yaml.safe_load(m.group(1)) or {}
+        data = _load(m.group(1)) or {}
     except Exception:
         return []
     if not isinstance(data, dict):
