@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
 """codeast.c — C/C++ skeleton walker, one walker on both grammars.

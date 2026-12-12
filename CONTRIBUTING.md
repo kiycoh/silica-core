@@ -47,11 +47,11 @@ uv run scripts/bench_beir.py --compare A B     # two saved runs, paired per quer
 
 ## License
 
-Silica is licensed under **MIT**. By submitting a contribution you agree it is licensed under the
-same terms, and that every source file keeps its `SPDX-License-Identifier: MIT` header.
-See [LICENSE](LICENSE).
+silica-core is licensed under **AGPL-3.0-only**, and its copyright holder also sells commercial
+licenses ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). Both rest on one condition: the copyright
+holder can license every line either way. A pull request is therefore merged only after its author has
+signed the [Contributor License Agreement](CLA.md). It leaves you the copyright on what you wrote and
+gives the copyright holder the right to license it under other terms, commercial ones included. You
+sign once, by adding the file the agreement describes to your first pull request.
 
-You keep the copyright on what you write. MIT already lets anyone, the maintainer included, use,
-modify, sublicense and redistribute it, so there is no separate grant to sign and no CLA to chase.
-Opening a PR is your agreement. If you are contributing on behalf of an employer, make sure you have
-the authority to license the work this way.
+Every source file keeps its `SPDX-License-Identifier: AGPL-3.0-only` header. See [LICENSE](LICENSE).

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
 """scripts/bench_repl.py: an arm changes the search reply and nothing else."""

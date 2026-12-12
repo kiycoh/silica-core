@@ -354,4 +354,6 @@ is for.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+AGPL-3.0-only: see [LICENSE](LICENSE). Running silica-core as it ships, from the command line, as an MCP server or behind an agent harness, costs nothing for any purpose, paid work included, and neither does building on it inside your own organization. A closed product or service built on it, by importing it or by reusing its code, needs a commercial license: see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md).
+
+Versions up to and including 0.14.1 were released under MIT and remain under it.

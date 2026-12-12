@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
 """ADR-0181: a document's sections are tokenized once per version of it, not

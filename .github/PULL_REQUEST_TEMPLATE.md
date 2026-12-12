@@ -9,5 +9,4 @@
 - [ ] No mutation reaches the vault outside the Injector FSM
 - [ ] Code, comments and UI copy are English-only
 - [ ] Conventional commits (`feat(scope): …`), one logical change each
-
-By opening this PR you accept the license and relicensing terms in [CONTRIBUTING.md](https://github.com/kiycoh/silica-core/blob/main/CONTRIBUTING.md#license).
+- [ ] I have signed the [Contributor License Agreement](https://github.com/kiycoh/silica-core/blob/main/CLA.md): `.github/cla/<my username>.md` is in this pull request or an earlier one (not needed from the maintainer)
