@@ -219,6 +219,54 @@ summarize, compare, schematize and diagram from the indexed documents), and
 nothing else. Shell recipes,
 Docker and the REPL are in [public/harnesses.md](public/harnesses.md).
 
+## A stronger embedder and a reranker
+
+Off unless you set it up. It is for questions asked in other words than the
+text's, on a machine with a GPU: two model servers stay running beside
+silica-core, and the two below held about 5 GiB of GPU memory here.
+
+**The reranker** reads the question and each of the first 20 passages
+together and reorders them. [llama.cpp](https://github.com/ggml-org/llama.cpp)
+serves it, from a GGUF file of `bge-reranker-v2-m3`:
+
+```bash
+llama-server -m bge-reranker-v2-m3-Q8_0.gguf --reranking --host 127.0.0.1 --port 1241
+```
+
+Name it in `~/.silica/.env`, which the CLI and every MCP server read when they
+start, the Claude Code plugin's too:
+
+```bash
+SILICA_RERANK_BASE_URL=http://127.0.0.1:1241/v1
+```
+
+Each reply then carries `rerank`: that it ran, or why not. It works with the
+plugin's own embedder and with words alone, and only with a server on this
+machine: another address is refused.
+
+**The embedder**, EmbeddingGemma 2, needs a server with an OpenAI-compatible
+`/v1/embeddings`. silica-core does not ship one: we ran the model with
+`sentence-transformers`, and llama.cpp build 10053 could not load its GGUF
+(2026-12-12). With one running, add these lines, the trailing spaces
+included, and build the vectors:
+
+```bash
+SILICA_EMBEDDING_BASE_URL=http://127.0.0.1:1240/v1
+SILICA_EMBEDDING_MODEL=embeddinggemma-2
+SILICA_EMBEDDING_DOC_PREFIX="title: none | text: "
+SILICA_EMBEDDING_QUERY_PREFIX="task: search result | query: "
+```
+
+```bash
+silica-core index --embed   # again when files change: a search does not embed them by itself
+```
+
+The Claude Code plugin and the entries `silica-core setup` writes do not use
+this embedder: they start with `--retrieval local-hybrid`, which is
+`potion-retrieval-32M` in the server process whatever these lines say. To use
+Gemma 2 from a client, register `silica-core mcp` without that option, and in
+Claude Code do so in place of the plugin.
+
 ## How the Claude Code plugin works
 
 In Claude Code the plugin is all you need: it brings its own server and the
