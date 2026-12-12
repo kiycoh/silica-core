@@ -265,8 +265,13 @@ def main(argv: list[str] | None = None) -> int:
             notes = convert(str(root / rel), str((root / rel).parent), beside=True)
         except Exception as e:  # converter errors are the reply, not a traceback
             return _emit(core._error("bad_argument", str(e)))
-        return _emit({"root": str(root), "source": rel, "notes": notes,
-                      "next": f"silica_read({rel!r}) now serves {notes[0]} and reports source_state"})
+        done = {"root": str(root), "source": rel, "notes": notes,
+                "next": f"silica_read({rel!r}) now serves {notes[0]} and reports source_state"}
+        if unread := core._noted_unread((root / notes[0]).read_text(encoding="utf-8")):
+            done |= {"unread_pages": unread,
+                     "next": f"p. {unread}: a scan or a drawing with no text, not in {notes[0]}; with mineru installed, "
+                             f"`SILICA_PDF_PROVIDER=mineru silica-core import {rel}` reads them"}
+        return _emit(done)
     p.print_help()
     return 2
 

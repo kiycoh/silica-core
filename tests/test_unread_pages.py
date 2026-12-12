@@ -10,12 +10,13 @@ from tests.doc_factory import pdf_bytes
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
-    from silica_core import core
+    from silica_core import core, driver
     from silica_core.config import CONFIG
     from silica_core.kernel.recall import paths
 
     monkeypatch.setattr(CONFIG, "vault_path", str(tmp_path))
     monkeypatch.setattr(paths, "index_dir_for", lambda vault, _d=tmp_path / ".idx": _d)
+    monkeypatch.setattr(driver, "_driver", None)  # built once for a vault: the import would write in the last test's
     # a typed act, its notice of service scanned on pages 2 and 3, a blank verso, a typed end
     (tmp_path / "act.pdf").write_bytes(pdf_bytes(["The claimant asks for damages.", None, None, "", "Signed in Rome."]))
     (tmp_path / "typed.pdf").write_bytes(pdf_bytes(["A typed page.", "", "Another."]))
@@ -46,10 +47,12 @@ def test_reading_a_scanned_page_is_an_error_and_not_an_empty_page(root):
 def test_a_replaced_pdf_is_looked_at_again_and_an_unchanged_one_is_not(root, tmp_path, monkeypatch):
     import os
 
+    from silica_core.sources import convert
+
     root.files()
     looked = []
-    real = root._holds_something
-    monkeypatch.setattr(root, "_holds_something", lambda full, pages: looked.append(full.name) or real(full, pages))
+    real = convert.drawn_pages
+    monkeypatch.setattr(convert, "drawn_pages", lambda full, pages: looked.append(full.name) or real(full, pages))
     root.files()
     assert looked == []
     (tmp_path / "act.pdf").write_bytes(pdf_bytes(["The claimant asks for damages.", "Typed now.", "Typed now.", "", None]))
@@ -59,3 +62,78 @@ def test_a_replaced_pdf_is_looked_at_again_and_an_unchanged_one_is_not(root, tmp
     monkeypatch.setattr(root._paths, "atomic_write_bytes", lambda p, b, _w=root._paths.atomic_write_bytes: (_w(p, b), os.utime(p, (later + 1, later + 1))))
     root.build_index()
     assert {f["path"]: f.get("unread_pages") for f in root.files()["files"]}["act.pdf"] == "5"
+
+
+def _import(tmp_path, capsys, *args) -> dict:
+    import json
+
+    from silica_core.cli import main
+
+    capsys.readouterr()
+    main(["--vault", str(tmp_path), "import", *args])
+    said = json.loads(capsys.readouterr().out)
+    assert "error" not in said, said["error"]
+    return said
+
+
+def test_an_import_without_ocr_says_which_pages_the_note_lacks_and_the_listing_keeps_saying_it(root, tmp_path, capsys, monkeypatch):
+    """The default reader wrote the note without the scan and said nothing; the
+    PDF then counted as converted, and the warning about it went with that."""
+    from silica_core.config import CONFIG
+    from silica_core.sources import convert
+
+    monkeypatch.setattr(CONFIG, "pdf_provider", "pdfium")
+    said = _import(tmp_path, capsys, "act.pdf")
+    assert said["notes"] == ["act.md"] and said["unread_pages"] == "2-3"
+    assert "SILICA_PDF_PROVIDER=mineru silica-core import act.pdf" in said["next"]
+    assert 'unread_pages: "2-3"' in (tmp_path / "act.md").read_text(encoding="utf-8").split("---")[1]
+
+    root.build_index()
+    listed = root.files()
+    rows = {f["path"]: f for f in listed["files"]}
+    assert rows["act.pdf"]["reason"] == "converted: act.md" and rows["act.pdf"]["unread_pages"] == "2-3"
+    assert rows["act.md"]["unread_pages"] == "2-3"
+    assert listed["unread_pages"] == {"files": 1, "pages": 2}, "one document, though two rows name it"
+    assert root._run_files(within=["act.md"])["unread_pages"] == {"files": 1, "pages": 2}
+
+    assert root.read("act.pdf")["unread_pages"] == root.read("act.md")["unread_pages"] == "2-3"
+    said = root.read("act.pdf", section="p. 3")["error"]
+    assert said["code"] == "unconverted" and "p. 3 of act.pdf" in said["hint"]
+
+    # the command it names reads them, and the warning goes with the gap
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setitem(convert.PDF_PROVIDERS, "mineru", lambda src, wd: ("The claimant asks. Served on the defendant.", wd))
+    assert "unread_pages" not in _import(tmp_path, capsys, "act.pdf")
+    root.build_index()
+    assert "unread_pages" not in root.files() and "unread_pages" not in root.read("act.pdf")
+
+
+def test_a_pdf_only_the_other_reader_opens_still_becomes_a_note(root, tmp_path, capsys, monkeypatch):
+    from silica_core.config import CONFIG
+    from silica_core.sources import convert
+
+    (tmp_path / "odd.pdf").write_bytes(b"%PDF-1.4 not one PDFium opens")
+    monkeypatch.setattr(CONFIG, "pdf_provider", "opendataloader")
+    monkeypatch.setitem(convert.PDF_PROVIDERS, "opendataloader", lambda src, wd: ("Read by another tool.", wd))
+    assert _import(tmp_path, capsys, "odd.pdf")["notes"] == ["odd.md"]
+
+
+def test_an_import_that_read_every_page_says_nothing(root, tmp_path, capsys, monkeypatch):
+    from silica_core.config import CONFIG
+    from silica_core.sources import convert
+
+    monkeypatch.setattr(CONFIG, "pdf_provider", "pdfium")
+    said = _import(tmp_path, capsys, "typed.pdf")
+    assert "unread_pages" not in said and "unread_pages" not in (tmp_path / "typed.md").read_text(encoding="utf-8")
+    # OCR reads what the text layer lacks, so its note names no page
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setitem(convert.PDF_PROVIDERS, "mineru", lambda src, wd: ("The claimant asks. Served on the defendant.", wd))
+    assert "unread_pages" not in _import(tmp_path, capsys, "act.pdf")
+    root.build_index()
+    assert "unread_pages" not in root.files()
+
+
+def test_a_note_that_only_mentions_the_key_is_no_conversion(root, tmp_path):
+    (tmp_path / "mine.md").write_text('---\nunread_pages: "1-9"\n---\nmy own note on unread_pages\n', encoding="utf-8")
+    root.build_index()
+    assert "unread_pages" not in {f["path"]: f for f in root.files()["files"]}["mine.md"]

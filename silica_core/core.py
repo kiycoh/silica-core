@@ -476,27 +476,6 @@ def _pdf_text(rel: str, full: Path) -> tuple[str, list[dict], str]:
     return text, (pages if text else []), "" if text else "no text layer"
 
 
-def _holds_something(full: Path, pages: list[int]) -> list[int]:
-    """Those of `pages` PDFium finds an image or a drawing on: an empty one holds no object."""
-    import pypdfium2 as pdfium
-    import pypdfium2.raw as raw
-
-    try:
-        pdf = pdfium.PdfDocument(str(full))
-    except Exception:  # unreadable to PDFium, though the host's own reader gave its text: nothing known to say
-        return []
-    out = []
-    try:
-        for n in pages:
-            page = pdf[n - 1]
-            if raw.FPDFPage_CountObjects(page.raw) > 0:
-                out.append(n)
-            page.close()
-    finally:
-        pdf.close()
-    return out
-
-
 def _unread_pages(rel: str, full: Path) -> list[int]:
     """The pages of an indexed PDF that hold something and no text: a scan bound
     into a typed act, as a notice of service is. The index never ranks them, and
@@ -505,6 +484,8 @@ def _unread_pages(rel: str, full: Path) -> list[int]:
     Kept in a file of its own beside the extraction, not in the page map, whose
     shape earlier versions on the same folder read (`_pdf_text`). So an index
     built before this answers too, and a listing opens a PDF once."""
+    from silica_core.sources.convert import drawn_pages
+
     kept = _extract_cache(rel).with_suffix(".unread.json")
     reader = getattr(_ENGINE_PIN, "pin", None)
     name = ((_PDF_READER if reader is None else reader.pdf_reader) or _PDFIUM).name
@@ -518,20 +499,25 @@ def _unread_pages(rel: str, full: Path) -> list[int]:
     text, pages, _reason = _pdf_text(rel, full)
     ends = [p["offset"] for p in pages[1:]] + [len(text)]
     silent = [p["page"] for p, end in zip(pages, ends) if not text[p["offset"]:end].strip()]
-    unread = _holds_something(full, silent) if silent else []
+    unread = drawn_pages(full, silent) if silent else []
     _paths.atomic_write_bytes(kept, orjson.dumps({"reader": name, "pages": unread}))
     return unread
 
 
-def _ranges(pages: list[int]) -> str:
-    """`2-7, 9`: a scanned book with one typed page must not spend a line a page."""
-    out: list[list[int]] = []
-    for n in pages:
-        if out and n == out[-1][1] + 1:
-            out[-1][1] = n
-        else:
-            out.append([n, n])
-    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+def _noted_unread(text: str) -> str:
+    """The pages a conversion says its reader left out (`_provenance_fm`), "" for any other note."""
+    if "unread_pages" not in text:  # before the YAML, as `_conversion_of` does
+        return ""
+    from silica_core.kernel.write.frontmatter import split
+
+    data = split(text)[0]
+    said = data.get("unread_pages") if isinstance(data, dict) and data.get("source_sha256") else None
+    return said if isinstance(said, str) else ""
+
+
+def _unread_error(page: int, rel: str) -> dict:
+    return _error("unconverted", f"p. {page} of {rel} is a scan or a drawing with no text; "
+                                 f"run `SILICA_PDF_PROVIDER=mineru silica-core import {rel}`")
 
 
 class DocumentText(NamedTuple):
@@ -1273,8 +1259,8 @@ def silica_files(
     that sidecar is indexed instead, and both rows carry `source_state`:
     `stale` means the original changed after the conversion, `unverifiable`
     that the sidecar records no hash of it or its original is not under the
-    root. `unread_pages` on an indexed PDF names the pages that are a scan or a
-    drawing with no text: no search reaches them. `since` keeps only what was modified after a time, dated: what
+    root. `unread_pages` on a PDF or its `.md` names the pages that are a scan
+    or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files"."""
     return _run_files(folder, status, limit, cursor, since)
@@ -1287,7 +1273,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     model's choice. Under it the reply is that of a root holding only the
     admitted files: the walk never yields the rest, so no row, count, total
     or cursor is computed from them."""
-    from silica_core.sources.convert import DOC_EXTS, IMG_EXTS
+    from silica_core.sources.convert import DOC_EXTS, IMG_EXTS, page_list, page_ranges
 
     allowed = _admission(within)
     root = _root()
@@ -1318,7 +1304,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     skipped = meta.get("no_text", {})
     failed = _failures()
     entries: list[dict] = []
-    partly: list[int] = []  # for each indexed PDF with pages nobody read, how many
+    partly: dict[str, int] = {}  # document -> how many of its pages nobody read; a PDF and its .md are one
     excluded_dirs = 0
     for rel, full in _walk(base, allowed):
         if full is None:  # a directory not entered, or a file `.silicaignore` names
@@ -1341,15 +1327,23 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
             row.update(status="failed", reason=failed[rel])
         elif suffix in _PROSE_SUFFIXES:
             row["status"] = "indexed" if stamps.get(rel) == st.st_mtime else "changed"
-            src, state = _conversion_of(full, _head(full), allowed) if suffix == ".md" else (None, None)
+            head = _head(full) if suffix == ".md" else ""
+            src, state = _conversion_of(full, head, allowed)
             if state:  # the note a conversion wrote carries the verdict too: it is the path search returns
                 row.update(source=src, source_state=state)
+                if noted := _noted_unread(head):
+                    row["unread_pages"] = noted
+                    partly[src or rel] = len(page_list(noted))
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS:
             sidecar = full.with_suffix(".md")
             skip = skipped.get(rel, {})
             if _sidecar_of(full, allowed):
+                converted = _read(sidecar)
                 row.update(status="excluded", reason=f"converted: {sidecar.relative_to(root).as_posix()}",
-                           source_state=_source_state(full, _read(sidecar)))
+                           source_state=_source_state(full, converted))
+                if noted := _noted_unread(converted):
+                    row["unread_pages"] = noted
+                    partly[rel] = len(page_list(noted))
             elif suffix != ".pdf":
                 row.update(status="unconverted", reason=_NO_SIDECAR)
             elif sidecar.is_file():
@@ -1364,8 +1358,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
             elif stamps.get(rel) == st.st_mtime:
                 row["status"] = "indexed"
                 if pages := _unread_pages(rel, full):
-                    row["unread_pages"] = _ranges(pages)
-                    partly.append(len(pages))
+                    row["unread_pages"] = page_ranges(pages)
+                    partly[rel] = len(pages)
             elif skip.get("mtime") == st.st_mtime:
                 # the index read this PDF and found no text to index; `reason` says why
                 row.update(status="unconverted", reason=skip.get("reason") or "no text layer")
@@ -1395,7 +1389,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     truncated = offset + limit < len(entries)
     return {"root": str(root), "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
-            **({"unread_pages": {"files": len(partly), "pages": sum(partly)}} if partly else {}),
+            **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
             "excluded_dirs": excluded_dirs,
             "truncated": truncated, "next_cursor": str(offset + limit) if truncated else None,
             # docs, built_at and pending count the whole root's index
@@ -2145,6 +2139,8 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
     never shows `within`. A file outside it, and every file the read would
     serve in its place (a sidecar, a part, an original), answers as one that
     is not there; a `source` outside it is not named."""
+    from silica_core.sources.convert import page_list, page_ranges
+
     allowed = _admission(within)
     root = _root()
     try:
@@ -2162,7 +2158,7 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
     rel, text, pages, source, source_state = (served["path"], served["text"], served["pages"],
                                               served["source"], served["source_state"])
     paged = served["paged"]
-    unread = _unread_pages(rel, root / rel) if paged else []
+    noted = page_ranges(_unread_pages(rel, root / rel)) if paged else _noted_unread(text)
     version = _version(text)
     if expect_version and expect_version != version:
         return _error("changed", f"{rel} is now version {version}", version=version)
@@ -2186,9 +2182,8 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
         if not m or not 1 <= int(m.group(1)) <= len(page_starts):
             return _error("not_found", f"no page matches {section!r}", pages=len(page_starts))
         n = int(m.group(1))
-        if n in unread:
-            return _error("unconverted", f"p. {n} of {rel} is a scan or a drawing with no text; "
-                                         f"run `SILICA_PDF_PROVIDER=mineru silica-core import {rel}`")
+        if n in page_list(noted):
+            return _unread_error(n, rel)
         start = page_starts[n - 1][1]
         end = page_starts[n][1] - 2 if n < len(page_starts) else len(lines)
     elif section.strip() and (at := _marked_page(text, section, rel)) is not None:
@@ -2197,6 +2192,8 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
         want = section.strip().casefold()
         idx = [i for i, h in enumerate(outline) if h["title"].casefold() == want] or \
               [i for i, h in enumerate(outline) if h["title"].casefold().startswith(want)]
+        if not idx and (m := _PAGE.fullmatch(section.strip())) and int(m.group(1)) in page_list(noted):
+            return _unread_error(int(m.group(1)), source or rel)
         if not idx:
             return _error("not_found", f"no heading matches {section!r}", outline=outline)
         if len(idx) > 1:
@@ -2227,7 +2224,7 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
             "next_start": served_end + 1 if truncated else None,
             "outline": outline, "source": source, "source_state": source_state,
             "pages": len(page_starts) if paged else None,
-            **({"unread_pages": _ranges(unread)} if unread else {}),
+            **({"unread_pages": noted} if noted else {}),
             # the page the slice opens on, plus every page that starts inside it:
             # a 500-page book must not spend a page table on every read
             "page_map": [{"page": n, "line": ln} for n, ln in

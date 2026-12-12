@@ -635,7 +635,10 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
     # PDF is untraceable once the inbox note is archived. Plain quoted string,
     # not a link — the pointer must not enter the graph. CLEANUP carries it
     # into the source leaf when the note is later nucleated with keep_sources.
-    fm = _provenance_fm(src, body, converter, digest)
+    unread = _unread_by_text_layer(src) if converter in _NO_OCR else []
+    if unread:
+        logger.warning("%s: p. %s: a scan or a drawing with no text, not in the note", src.name, page_ranges(unread))
+    fm = _provenance_fm(src, body, converter, digest, page_ranges(unread))
     if sidecar is not None:
         try:
             note_rel = sidecar.resolve().relative_to(Path(CONFIG.vault_path).resolve()).as_posix()
@@ -678,6 +681,69 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
 # TODO(real-api): each provider's third-party call surface is only exercised by
 # hand-faked modules in tests/test_convert.py — a library rename would drift the
 # fakes and pass silently. Add a real-install smoke test to catch API drift.
+
+def drawn_pages(full: Path, pages: list[int]) -> list[int]:
+    """Those of `pages` PDFium finds an image or a drawing on: a blank one holds no object."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    try:
+        pdf = pdfium.PdfDocument(str(full))
+    except Exception:  # unreadable to PDFium, though a reader of the host's gave its text: nothing known to say
+        return []
+    out = []
+    try:
+        for n in pages:
+            page = pdf[n - 1]
+            if raw.FPDFPage_CountObjects(page.raw) > 0:
+                out.append(n)
+            page.close()
+    finally:
+        pdf.close()
+    return out
+
+
+def _unread_by_text_layer(src: Path) -> list[int]:
+    """The pages a reader with no OCR leaves out: something on them, and no text layer."""
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(str(src))
+    except pdfium.PdfiumError as e:  # opendataloader read it and PDFium cannot: the text in hand is worth the note
+        logger.warning("%s: not checked for scanned pages (%s)", src.name, e)
+        return []
+    try:
+        silent = []
+        for n, page in enumerate(pdf, 1):
+            textpage = page.get_textpage()
+            if not textpage.get_text_range().strip():
+                silent.append(n)
+            textpage.close()
+            page.close()
+    finally:
+        pdf.close()
+    return drawn_pages(src, silent) if silent else []
+
+
+def page_ranges(pages: list[int]) -> str:
+    """`2-7, 9`: a scanned book with one typed page must not spend a line a page."""
+    out: list[list[int]] = []
+    for n in pages:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def page_list(ranges: str) -> list[int]:
+    """`page_ranges` read back; a part a person's edit broke names no page."""
+    out: list[int] = []
+    for part in ranges.split(","):
+        if m := re.fullmatch(r"\s*(\d{1,6})(?:-(\d{1,6}))?\s*", part):
+            out += range(int(m[1]), int(m[2] or m[1]) + 1)
+    return out
+
 
 def _via_pdfium(src: Path, workdir: Path) -> tuple[str, Path]:
     """Default provider — PDFium's text layer, headings from the outline or a
@@ -1820,6 +1886,9 @@ def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
     return md_path.read_text(encoding="utf-8", errors="replace"), out / "images"
 
 
+# The providers that read a PDF's text layer and nothing else: docling and mineru run OCR.
+_NO_OCR = ("pdfium", "opendataloader")
+
 PDF_PROVIDERS = {
     "pdfium": _via_pdfium,
     "docling": _pdf_via_docling,
@@ -2016,7 +2085,7 @@ def _converter_version(converter: str) -> str:
     return "unknown"
 
 
-def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: str = "") -> str:
+def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: str = "", unread: str = "") -> str:
     """Frontmatter block naming the converted file's real origin (absolute
     path), the document's own creation date when it states one, and the
     citation fields it declares (doi/arxiv/authors/title) — what a researcher
@@ -2029,7 +2098,11 @@ def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: st
     the hash says whether the original changed under it — a PDF replaced
     with the old `.md` left beside it kept every citation textually stable
     and derived from bytes nobody can reopen. `silica_read` and `silica_files`
-    report that as `source_state: stale`."""
+    report that as `source_state: stale`.
+
+    `unread` names the pages of the original this text lacks, kept here because
+    the note is what the index reads from now on: said once at the import, the
+    gap was gone from every listing after it (2026-12-12)."""
     import datetime
 
     from silica_core import __version__
@@ -2050,7 +2123,8 @@ def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: st
     tail = (f'source_sha256: "{digest or hashlib.sha256(src.read_bytes()).hexdigest()}"\n'
             f'converter: "{converter or "unknown"}"\n'
             f'converter_version: "{_converter_version(converter)}; silica-core {__version__}"\n'
-            f'converted_at: "{datetime.datetime.now().astimezone().isoformat(timespec="seconds")}"\n')
+            f'converted_at: "{datetime.datetime.now().astimezone().isoformat(timespec="seconds")}"\n'
+            + (f'unread_pages: "{unread}"\n' if unread else ""))
     return f'---\n{"".join(lines)}source_file: "{quoted}"\n{tail}---\n\n'
 
 

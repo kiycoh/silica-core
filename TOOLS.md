@@ -59,6 +59,14 @@ bound into a typed act is. It stays `indexed`, its row names those pages in
 `unread_pages` (`"2-7, 9"`), and the reply counts them whatever `status`
 filters; both are absent when there are none. A blank page is not one. No
 search reaches them, and `silica_read` of one is `error.unconverted`.
+`silica-core import` with a reader that has no OCR (pdfium, the default, and
+opendataloader) writes the same pages in the note's frontmatter and prints
+them, so the listing and `silica_read` go on naming them for the PDF and for
+its `.md`, counted once, until an import with mineru or docling reads them.
+
+Known limits: a scanned page that carries any text of its own, a filing stamp
+for one, counts as read, since no threshold has been measured on real acts;
+and `silica_search`'s `scope` does not count these pages.
 
 The folders the walk does not enter (hidden, or an ignore rule) are a count,
 `excluded_dirs`, in every listing and rows only under `status=excluded`;
