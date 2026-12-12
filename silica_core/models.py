@@ -14,7 +14,8 @@ What was installed is recorded in `models.json` and not in `~/.silica/.env`:
 silica-agent reads that file too, and its own reranker would change with it.
 
 NVIDIA on Linux x86-64 only, the one machine this was tried on (2026-12-13).
-Anything else is told there is no GPU and searches as before.
+Another card runs when the user names it with `--device`, and never by default:
+on a laptop without a GPU llama.cpp lists the integrated one, alone.
 """
 from __future__ import annotations
 
@@ -93,8 +94,6 @@ def base_url(entry: dict) -> str:
 
 def gpu() -> Gpu | None:
     """The NVIDIA card with the most memory, or None."""
-    if sys.platform != "linux" or platform.machine() != "x86_64":
-        return None
     try:
         said = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
                               capture_output=True, text=True, timeout=20, check=True).stdout
@@ -154,15 +153,18 @@ def _unpack() -> None:
         unpacked.replace(_path(RUNTIME))
 
 
-def _device(binary: Path, card: Gpu) -> str:
-    """llama.cpp's name for `card`. Its default spreads over what it finds, and
-    a laptop's integrated card is listed first (seen 2026-12-13)."""
+def _device(binary: Path, card: Gpu | None, named: str) -> str:
+    """llama.cpp's name for `card`, or the `named` one if it lists it. Its own
+    default spreads over what it finds, an integrated card included."""
     said = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, timeout=60)
-    for line in (said.stdout + said.stderr).splitlines():
-        name, _, what = line.strip().partition(":")
-        if card.name in what:
+    listed = [line.strip() for line in (said.stdout + said.stderr).splitlines() if " MiB free)" in line]
+    for line in listed:
+        name, _, what = line.partition(":")
+        if name == named if named else card is not None and card.name in what:
             return name
-    raise RuntimeError(f"llama.cpp does not see {card.name}: is its Vulkan driver installed?")
+    raise RuntimeError(f"llama.cpp does not list {named or (card and card.name)}. "
+                       + ("It lists, and --device takes the name before the colon:\n  " + "\n  ".join(listed) if listed
+                          else "It lists no card: is the Vulkan driver installed?"))
 
 
 def start(entry: dict) -> None:
@@ -220,22 +222,29 @@ def _size(item: Download) -> str:
     return f"{item.size / 1e6:,.0f} MB"
 
 
-def install(ask: Callable[[str], bool]) -> int:
-    """The whole command. Returns the exit code; every refusal says that nothing changed."""
+def install(ask: Callable[[str], bool], device: str = "") -> int:
+    """The whole command, on the card `device` names for llama.cpp or the NVIDIA
+    one. Returns the exit code; every refusal says that nothing changed."""
     import httpx
 
     if own := CONFIG.rerank_base_url.strip():
         print(f"SILICA_RERANK_BASE_URL already names a reranker, {own}, and it is the one used: nothing was installed")
         return 1
-    card = gpu()
-    if card is None:
-        print("no NVIDIA GPU found (Linux on x86-64): nothing was installed, search stays as it is")
+    if sys.platform != "linux" or platform.machine() != "x86_64":
+        print("the build this installs runs on Linux x86-64 only: nothing was installed, search stays as it is")
+        return 1
+    card = None if device else gpu()
+    if card is None and not device:
+        print("no NVIDIA GPU found: nothing was installed, search stays as it is")
         return 1
     missing = [item for item, there in ((RUNTIME, _binary()), (RERANKER, _path(RERANKER).is_file())) if not there]
-    print(f"GPU: {card.name}, {card.total_mib:,} MiB, {card.free_mib:,} MiB free. The reranker needs about {_NEEDS_MIB} MiB.")
-    if card.free_mib < _NEEDS_MIB and not ready():
-        print("not enough free GPU memory: nothing was installed, search stays as it is")
-        return 1
+    if card is None:
+        print(f"GPU: {device}, as you asked; only NVIDIA cards were tried. The reranker needs about {_NEEDS_MIB} MiB.")
+    else:
+        print(f"GPU: {card.name}, {card.total_mib:,} MiB, {card.free_mib:,} MiB free. The reranker needs about {_NEEDS_MIB} MiB.")
+        if card.free_mib < _NEEDS_MIB and not ready():
+            print("not enough free GPU memory: nothing was installed, search stays as it is")
+            return 1
     if missing:
         print("To download:")
         for item in missing:
@@ -253,7 +262,7 @@ def install(ask: Callable[[str], bool]) -> int:
         binary = _binary()
         if binary is None:
             raise RuntimeError("the llama.cpp archive holds no llama-server")
-        entry = {"binary": str(binary), "model": str(_path(RERANKER)), "device": _device(binary, card), "port": PORT}
+        entry = {"binary": str(binary), "model": str(_path(RERANKER)), "device": _device(binary, card, device), "port": PORT}
         start(entry)
         took = _try(entry)
         _paths.atomic_write_bytes(_record(), orjson.dumps({"rerank": entry}, option=orjson.OPT_INDENT_2))

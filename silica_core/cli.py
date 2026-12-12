@@ -165,6 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("models", help="install the local reranker (needs an NVIDIA GPU)")
     s.add_argument("action", choices=("install",))
     s.add_argument("--yes", action="store_true", help="download without asking")
+    s.add_argument("--device", default="", metavar="NAME", help="the card by llama.cpp's name, e.g. Vulkan0 (default: the NVIDIA one)")
 
     s = sub.add_parser("setup", help="register the MCP server in a client")
     s.add_argument("client", nargs="?", default="", metavar="CLIENT",
@@ -200,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_update(check_only=a.check)
     if a.cmd == "models":
         from silica_core import models
-        return models.install(ask=(lambda question: True) if a.yes else _asked)
+        return models.install(ask=(lambda question: True) if a.yes else _asked, device=a.device)
     root = _bind_root(a.vault)
     import silica_core.core as core
 

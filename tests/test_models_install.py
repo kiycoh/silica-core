@@ -19,12 +19,12 @@ import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the command installs on Linux only")
 
-# Answers as llama-server does where this module asks: the card list, /health, /v1/rerank.
+# Answers as llama-server does where this module asks: the card list (b13171's own words, 2026-12-13), /health, /v1/rerank.
 _SERVER = f"""#!{sys.executable}
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 if "--list-devices" in sys.argv:
-    print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (15861 MiB, 14275 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 (12282 MiB, 6700 MiB free)")
+    print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)")
     sys.exit()
 open(os.path.join(os.path.dirname(__file__), "started"), "a").write(json.dumps(sys.argv[1:]) + "\\n")
 class H(BaseHTTPRequestHandler):
@@ -83,7 +83,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "RUNTIME", download(models.RUNTIME, "runtime.tar.gz"))
     monkeypatch.setattr(models, "RERANKER", download(models.RERANKER, "reranker.gguf"))
     monkeypatch.setattr(models, "PORT", port)
-    monkeypatch.setattr(models, "gpu", lambda: models.Gpu("NVIDIA GeForce RTX 4080", 12282, 6700))
+    monkeypatch.setattr(models, "gpu", lambda: models.Gpu("NVIDIA GeForce RTX 4080 Laptop GPU", 12282, 6326))
     monkeypatch.setattr(models, "_spawned_at", None)
     monkeypatch.setattr(CONFIG, "rerank_base_url", "")
     monkeypatch.setattr(CONFIG, "index_code", False)
@@ -260,3 +260,27 @@ def test_a_trial_that_fails_leaves_no_server_and_no_record(machine, monkeypatch,
     monkeypatch.setattr(rerank, "scores", refuses)
     assert machine.install(ask=lambda question: True) == 1
     assert "not installed" in capsys.readouterr().out and machine.installed() is None and not machine.ready()
+
+
+def test_a_card_named_by_hand_needs_no_nvidia_driver(machine, monkeypatch):
+    """The choice is the user's; the command alone never takes an integrated card."""
+    monkeypatch.setattr(machine, "gpu", lambda: None)
+    assert machine.install(ask=lambda question: True, device="Vulkan0") == 0
+    [args] = _started(machine)
+    assert args[args.index("--device") + 1] == "Vulkan0"
+
+
+def test_a_card_llama_cpp_does_not_list_is_answered_with_the_list(machine, monkeypatch, capsys):
+    assert machine.install(ask=lambda question: True, device="Vulkan7") == 1
+    said = capsys.readouterr().out
+    assert "Vulkan7" in said and "Vulkan0: Intel" in said and machine.installed() is None
+    monkeypatch.setattr(machine, "gpu", lambda: machine.Gpu("NVIDIA Other", 12282, 6700))
+    assert machine.install(ask=lambda question: True) == 1
+    said = capsys.readouterr().out
+    assert "NVIDIA Other" in said and "--device" in said and "Vulkan0: Intel" in said
+
+
+def test_a_system_the_build_is_not_for_is_refused_even_with_a_card_named(machine, monkeypatch, capsys):
+    monkeypatch.setattr(machine.platform, "machine", lambda: "aarch64")
+    assert machine.install(ask=lambda question: pytest.fail("asked"), device="Vulkan0") == 1
+    assert "x86-64" in capsys.readouterr().out and machine.served == []
