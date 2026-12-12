@@ -42,6 +42,23 @@ def test_local_hybrid_binds_potion_and_drops_the_endpoint(monkeypatch):
     assert embeddings.warmup_state() == {"retrieval": "local-hybrid", "state": "off"}
 
 
+def test_local_hybrid_drops_the_prefixes_of_the_endpoint_it_replaces(monkeypatch):
+    """`~/.silica/.env` named another model and its prefixes, and potion got
+    "Query: " in front of every question (found 2026-12-12)."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    for name, value in (("embedding_base_url", "http://127.0.0.1:1234/v1"), ("embedding_model", "jina-v5"),
+                        ("embedding_doc_prefix", "Document: "), ("embedding_query_prefix", "Query: ")):
+        monkeypatch.setattr(CONFIG, name, value)
+    embeddings.set_retrieval("local-hybrid")
+    assert (CONFIG.embedding_doc_prefix, CONFIG.embedding_query_prefix) == ("", "")
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/another")
+    monkeypatch.setattr(CONFIG, "embedding_query_prefix", "q: ")
+    embeddings.set_retrieval("local-hybrid")
+    assert CONFIG.embedding_query_prefix == "q: ", "a static model the user named keeps its own"
+
+
 def test_local_hybrid_keeps_a_users_static_model(monkeypatch):
     from silica_core import embeddings
     from silica_core.config import CONFIG
