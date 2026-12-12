@@ -17,14 +17,15 @@ def _pdf_string(text: str) -> bytes:
 
 
 def pdf_bytes(
-    pages: list[str],
+    pages: list[str | None],
     toc: list[tuple[int, str, int]] | None = None,
     creation_date: str | None = None,
     title: str | None = None,
     author: str | None = None,
     font_sizes: list[list[float]] | None = None,
 ) -> bytes:
-    """A real one-column PDF, one page per string, lines separated by "\\n".
+    """A real one-column PDF, one page per string, lines separated by "\\n";
+    None is a scan, one image over the whole page and no text.
 
     `toc` entries are (level, title, 1-based page), flattened: every entry
     hangs off the document outline (level is recorded for readers that expose
@@ -61,6 +62,10 @@ def pdf_bytes(
             f"/Resources << /Font << /F1 {font_id} 0 R >> >> "
             f"/Contents {content_ids[i]} 0 R >>".encode())
     for i, text in enumerate(pages):
+        if text is None:
+            stream = b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q"
+            add(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
+            continue
         lines = text.split("\n")
         sizes = (font_sizes[i] if font_sizes else None) or [11.0] * len(lines)
         stream = b"BT\n"

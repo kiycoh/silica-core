@@ -50,9 +50,30 @@ exactly one `status`:
 | `failed` | read or conversion failed; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
-Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, modified?}],
-counts: {indexed, changed, excluded, failed, unconverted}, excluded_dirs,
+Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?}],
+counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs,
 truncated, next_cursor, index}`.
+
+A PDF with text can still hold a page that is a scan, as a notice of service
+bound into a typed act is. It stays `indexed`, its row names those pages in
+`unread_pages` (`"2-7, 9"`), and the reply counts them whatever `status`
+filters; both are absent when there are none. A blank page is not one. No
+search reaches them, and `silica_read` of one is `error.unconverted`.
+`silica-core import` with a reader that has no OCR (pdfium, the default, and
+opendataloader) writes the same pages in the note's frontmatter and prints
+them, so the listing and `silica_read` go on naming them for the PDF and for
+its `.md`, counted once, until an import with mineru or docling reads them.
+
+An imported PDF keeps its pages: each one with text opens with the line
+`<!-- p. N -->`, the marker silica-agent writes, so `section="p. N"` reads the
+same page before and after the import (pdfium and mineru 4; docling,
+opendataloader and mineru 3 give no pages to mark). Where mineru joins a paragraph or a
+table across two pages, the second is marked at its next paragraph. A note
+imported before 0.15.0 has no markers and is not rewritten: import it again.
+
+Known limits: a scanned page that carries any text of its own, a filing stamp
+for one, counts as read, since no threshold has been measured on real acts;
+and `silica_search`'s `scope` does not count these pages.
 
 The folders the walk does not enter (hidden, or an ignore rule) are a count,
 `excluded_dirs`, in every listing and rows only under `status=excluded`;
@@ -330,7 +351,7 @@ one section by heading title (exact or unique prefix), or the whole file when
 it fits. The outline always comes along; it is cheap and removes a tool.
 
 Reply: `{path, version, start, end, text, truncated, next_start,
-outline: [{level, title, line}], source?, source_state?, pages?, page_map?,
+outline: [{level, title, line}], source?, source_state?, pages?, unread_pages?, page_map?,
 extract_path?}`.
 
 - `expect_version` that does not match the file returns `error.changed` with

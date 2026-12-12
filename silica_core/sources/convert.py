@@ -78,8 +78,8 @@ from silica_core.kernel.text.sanitize import strip_degenerate_runs
 logger = logging.getLogger(__name__)
 
 
-def _reap_with_parent_factory():
-    """`preexec_fn` that makes the kernel kill this child with its parent.
+def _reap_with_parent():
+    """A `preexec_fn`, made at each spawn, that makes the kernel kill the child with its parent.
 
     The converters here are long-running and hold real resources — mineru
     keeps the GPU for a minute or more per book. `subprocess.run` reaps them on
@@ -109,13 +109,16 @@ def _reap_with_parent_factory():
         return None
     _PR_SET_PDEATHSIG = 1
 
-    def _reap_with_parent() -> None:
+    parent = os.getpid()
+
+    def arm() -> None:
         libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        # A parent already dead by that line sends nothing, and the child would run on.
+        if os.getppid() != parent:
+            os._exit(1)
 
-    return _reap_with_parent
+    return arm
 
-
-_REAP_WITH_PARENT = _reap_with_parent_factory()
 
 _IMG_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
@@ -145,6 +148,17 @@ _MINERU_TIMEOUT_S = 3600
 # the user installed. `_mineru_error` is the place that reads the damage — an
 # unknown flag comes back as the error line, not as a silent empty convert.
 _MINERU_ARGS = ["-m", "auto", "-f", "true", "-t", "true"]
+
+# mineru >= 4 (4.0.12, 2026-10-23): `mineru` became the document-library CLI,
+# which parses the first 10 pages unless told otherwise, and the stateless
+# converter moved to `mineru-kit parse` with -b/-m/-f/-t gone in favour of a
+# quality tier. Standard, upstream's own PDF default, adds a VLM to the small
+# models: on Lezione 12 (25 formula slides) basic's formula OCR wrote
+# `\pmb{\mathscr{v}}` for a bold v and garbled the norm bars, standard read both.
+# Only PDFs and images take a tier: an .xlsx given one is refused ("'xlsx' files
+# use tier 'flash'"). Measured on the RTX 4080 laptop: ~40 s to start the VLM
+# per call (minutes on the very first, which compiles), then ~0.8 s a page.
+_MINERU4_TIER = "standard"
 
 # stderr triage (see _mineru_error): noise = loguru INFO/DEBUG, uvicorn banner
 # lines, tqdm progress bars; error-ish = a line naming an error/exception.
@@ -598,7 +612,7 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
             # provider reads text layers only, so name the provider that does.
             raise ValueError(
                 f"no text extracted from {src.name} — a scanned document needs OCR: "
-                "`pip install 'mineru[pipeline]'` and set SILICA_PDF_PROVIDER=mineru"
+                "`pip install 'mineru[full]'` and set SILICA_PDF_PROVIDER=mineru"
             )
         # Copy only images the markdown references: mineru dumps every crop it
         # detects (477 files for a 200-page book, 19 referenced) — the rest
@@ -621,7 +635,10 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
     # PDF is untraceable once the inbox note is archived. Plain quoted string,
     # not a link — the pointer must not enter the graph. CLEANUP carries it
     # into the source leaf when the note is later nucleated with keep_sources.
-    fm = _provenance_fm(src, body, converter, digest)
+    unread = _unread_by_text_layer(src) if converter in _NO_OCR else []
+    if unread:
+        logger.warning("%s: p. %s: a scan or a drawing with no text, not in the note", src.name, page_ranges(unread))
+    fm = _provenance_fm(src, body, converter, digest, page_ranges(unread))
     if sidecar is not None:
         try:
             note_rel = sidecar.resolve().relative_to(Path(CONFIG.vault_path).resolve()).as_posix()
@@ -664,6 +681,69 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
 # TODO(real-api): each provider's third-party call surface is only exercised by
 # hand-faked modules in tests/test_convert.py — a library rename would drift the
 # fakes and pass silently. Add a real-install smoke test to catch API drift.
+
+def drawn_pages(full: Path, pages: list[int]) -> list[int]:
+    """Those of `pages` PDFium finds an image or a drawing on: a blank one holds no object."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    try:
+        pdf = pdfium.PdfDocument(str(full))
+    except Exception:  # unreadable to PDFium, though a reader of the host's gave its text: nothing known to say
+        return []
+    out = []
+    try:
+        for n in pages:
+            page = pdf[n - 1]
+            if raw.FPDFPage_CountObjects(page.raw) > 0:
+                out.append(n)
+            page.close()
+    finally:
+        pdf.close()
+    return out
+
+
+def _unread_by_text_layer(src: Path) -> list[int]:
+    """The pages a reader with no OCR leaves out: something on them, and no text layer."""
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(str(src))
+    except pdfium.PdfiumError as e:  # opendataloader read it and PDFium cannot: the text in hand is worth the note
+        logger.warning("%s: not checked for scanned pages (%s)", src.name, e)
+        return []
+    try:
+        silent = []
+        for n, page in enumerate(pdf, 1):
+            textpage = page.get_textpage()
+            if not textpage.get_text_range().strip():
+                silent.append(n)
+            textpage.close()
+            page.close()
+    finally:
+        pdf.close()
+    return drawn_pages(src, silent) if silent else []
+
+
+def page_ranges(pages: list[int]) -> str:
+    """`2-7, 9`: a scanned book with one typed page must not spend a line a page."""
+    out: list[list[int]] = []
+    for n in pages:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def page_list(ranges: str) -> list[int]:
+    """`page_ranges` read back; a part a person's edit broke names no page."""
+    out: list[int] = []
+    for part in ranges.split(","):
+        if m := re.fullmatch(r"\s*(\d{1,6})(?:-(\d{1,6}))?\s*", part):
+            out += range(int(m[1]), int(m[2] or m[1]) + 1)
+    return out
+
 
 def _via_pdfium(src: Path, workdir: Path) -> tuple[str, Path]:
     """Default provider — PDFium's text layer, headings from the outline or a
@@ -793,6 +873,17 @@ def _normalise_line(text: str) -> str:
     return re.sub(r"\W+", " ", text).strip().lower()
 
 
+# A printed line CommonMark would read as a heading or a fence. Two rows of
+# tildes on two pages fenced off every page marker between them (silica-agent's
+# library.py, 2026-11-28, whose rule this is: one reader serves both notes).
+_PRINTED_STRUCTURE = re.compile(r"^( {0,3})(#{1,6}(?=[ \t]|$)|`{3,}|~{3,})")
+
+
+def _printed(line: str) -> str:
+    """A text layer's line as the text it is: no heading, no fence, no comment."""
+    return _PRINTED_STRUCTURE.sub(r"\1\\\2", line.replace("<!--", "&lt;!--"))
+
+
 def _pdf_markdown(pages: list[list[tuple[str, float]]], toc: list[tuple[int, str, int]]) -> str:
     """Page lines → markdown with headings.
 
@@ -832,9 +923,11 @@ def _pdf_markdown(pages: list[list[tuple[str, float]]], toc: list[tuple[int, str
                     marks[j] = depth
         out: list[str] = list(lead)
         for j, t in enumerate(texts):
-            out.append(f"\n{'#' * marks[j]} {t}\n" if j in marks else t)
-        blocks.append("\n".join(out))
-    md = "\n\n".join(b for b in blocks if b.strip())
+            out.append(f"\n{'#' * marks[j]} {t}\n" if j in marks else _printed(t))
+        if any(line.strip() for line in out):
+            # The marker silica_read opens a page by: the text layer had pages, and the note must not lose them.
+            blocks.append(f"<!-- p. {i + 1} -->\n" + "\n".join(out).lstrip("\n"))
+    md = "\n\n".join(blocks)
     return re.sub(r"\n{3,}", "\n\n", md).strip("\n") + ("\n" if md.strip() else "")
 
 
@@ -1508,7 +1601,7 @@ def _legacy_office_to_pdf(src: Path, workdir: Path) -> Path:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=_SOFFICE_TIMEOUT_S,
             stdin=subprocess.DEVNULL,  # never let it wait on a terminal
-            preexec_fn=_REAP_WITH_PARENT,
+            preexec_fn=_reap_with_parent(),
         )
     except subprocess.TimeoutExpired:
         status, detail = probe_soffice()
@@ -1564,7 +1657,7 @@ def _media_to_wav(src: Path, workdir: Path) -> Path:
             [exe, *_FFMPEG_ARGS, "-i", str(src), "-vn",
              "-ac", "1", "-ar", _ASR_SAMPLE_RATE, "-f", "wav", str(wav)],
             capture_output=True, text=True, timeout=_FFMPEG_TIMEOUT_S,
-            preexec_fn=_REAP_WITH_PARENT,
+            preexec_fn=_reap_with_parent(),
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"ffmpeg timed out after {_FFMPEG_TIMEOUT_S}s on {src.name}") from None
@@ -1657,7 +1750,7 @@ def _asr_via_whispercpp(wav: Path) -> str:
         cmd += ["-l", CONFIG.stt_lang.strip()]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=_ASR_TIMEOUT_S, preexec_fn=_REAP_WITH_PARENT)
+                              timeout=_ASR_TIMEOUT_S, preexec_fn=_reap_with_parent())
     except subprocess.TimeoutExpired:
         raise ValueError(f"whisper.cpp timed out after {_ASR_TIMEOUT_S}s") from None
     vtt = out.with_suffix(".vtt")
@@ -1745,15 +1838,17 @@ def _pdf_via_mineru(src: Path, workdir: Path) -> tuple[str, Path]:
     recursive glob below finds the markdown under either.
     """
     out = workdir / "out"
+    if _has_mineru_kit():
+        return _via_mineru_kit(src, out)
     try:
         proc = subprocess.run(
             ["mineru", "-p", str(src), "-o", str(out), "-b", _MINERU_BACKEND, *_MINERU_ARGS],
             capture_output=True, text=True, timeout=_MINERU_TIMEOUT_S,
-            preexec_fn=_REAP_WITH_PARENT,  # killing the batch must free the GPU
+            preexec_fn=_reap_with_parent(),  # killing the batch must free the GPU
         )
     except FileNotFoundError:
         raise ValueError(
-            "mineru not installed — `pip install 'mineru[pipeline]'`, "
+            "mineru not installed — `pip install 'mineru[full]'`, "
             "or set SILICA_PDF_PROVIDER to docling/opendataloader"
         ) from None
     if proc.returncode != 0:
@@ -1768,6 +1863,116 @@ def _pdf_via_mineru(src: Path, workdir: Path) -> tuple[str, Path]:
     md_path = Path(hits[0])
     return md_path.read_text(encoding="utf-8", errors="replace"), md_path.parent / "images"
 
+
+def _has_mineru_kit() -> bool:
+    """mineru >= 4 is on PATH: both CLIs ship together, so `mineru` alone
+    cannot tell the versions apart."""
+    return shutil.which("mineru-kit") is not None
+
+
+# vLLM, which mineru 4 starts for its reading model, says why it would not start
+# on one line among hundreds, and mineru's last line only points at it.
+_NO_GPU_ROOM = re.compile(r"Free memory on device \S+ \(([\d.]+)/[\d.]+ GiB\).{0,80}?\([\d.]+, ([\d.]+) GiB\)")
+
+# The blocks mineru 4's markdown leaves out of a page (docvortex PAGE_AUXILIARY_BLOCK_TYPES, 4.0.12).
+_MINERU4_MARGIN = ("header", "footer", "page_number", "aside_text")
+
+
+# What may stand between the start of a markdown block and its text: heading, quote, list and figure syntax.
+_BLOCK_LEAD = re.compile(r"[\s#>*+$!\[\](\-]*(?:\d+[.)]\s*)?")
+
+
+def _by_page(md: str, content: dict, marked: bool = True) -> str:
+    """`md` with a page marker before each page (`marked`), and with the pages
+    mineru 4 read and then dropped, each in its place. On a short scanned page
+    it labels every block a header, and its markdown has no headers: of 58
+    scanned pages of mock court papers, 30 came out empty and a one-page pay
+    slip as no text at all (4.0.12, 2026-12-12). A page with anything else on
+    it is left as it is, and so is a margin line that such a page carries too:
+    on a blank verso it is the running header.
+
+    shortcut: pages are found again by looking for their blocks' text in `md`,
+    in order. Where mineru joined a paragraph or a table across two pages, the
+    later page is marked at its next block of its own, and one that has none is
+    read under the page before; place by its middle_json if a citation needs it.
+    """
+    pages = [(page.get("page_idx", i) + 1,
+              [(b.get("type") in _MINERU4_MARGIN, (b.get("content") or b.get("image_source") or "").strip(), b.get("type"))
+               for b in page.get("blocks") or []]) for i, page in enumerate(content.get("pages") or [])]
+
+    def shown(blocks: list) -> bool:
+        return any(text and not margin for margin, text, _ in blocks)
+
+    def shape(text: str) -> str:
+        return re.sub(r"\d+", "#", text)  # "Page 3 of 9" is one running line
+
+    running = {shape(text) for _, blocks in pages if shown(blocks) for margin, text, _ in blocks if margin}
+    md = f"{md.strip()}\n\n" if md.strip() else ""
+    put: list[tuple[int, str]] = []  # (offset in md, what goes before it), in page order
+    at = 0
+    for number, blocks in pages:
+        mark = f"<!-- p. {number} -->\n" if marked else ""
+        if not shown(blocks):
+            lost = "\n\n".join(text for _, text, kind in blocks
+                               if text and kind != "page_number" and shape(text) not in running)
+            if lost:
+                put.append((md.index("\n\n", at) + 2 if at else 0, f"{mark}{lost}\n\n"))
+            continue
+        for margin, text, _ in blocks:
+            if margin or not text or (hit := md.find(text, at)) < 0:
+                continue
+            start = md.rfind("\n\n", 0, hit)
+            start = start + 2 if start >= 0 else 0
+            if mark and _BLOCK_LEAD.fullmatch(md, start, hit):
+                put.append((start, mark))
+                mark = ""
+            at = hit + len(text)
+    out, done = [], 0
+    for offset, text in put:
+        out += [md[done:offset], text]
+        done = offset
+    return "".join([*out, md[done:]]).strip("\n") + "\n"
+
+
+def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
+    """mineru >= 4: one zip holding `markdown.md` and the `images/` it links.
+
+    The zip and not markdown: `--format markdown` writes the text alone, so the
+    figures a lecture links (52 in Lezione 27) would never reach the vault.
+    """
+    archive = out.with_suffix(".zip")
+    tier = ["--tier", _MINERU4_TIER] if src.suffix.lower() in (".pdf", *IMG_EXTS) else []
+    proc = subprocess.run(
+        ["mineru-kit", "parse", str(src), "-o", str(archive), "--format", "zip", *tier],
+        capture_output=True, text=True, timeout=_MINERU_TIMEOUT_S,
+        preexec_fn=_reap_with_parent(),  # killing the batch must free the GPU
+        # Its "Error: ..." line is wrapped at 80 columns off a terminal, and
+        # _mineru_error keeps one line: the half that names no cause.
+        env={**os.environ, "COLUMNS": "400"},
+    )
+    if proc.returncode != 0:
+        if room := _NO_GPU_ROOM.search(f"{proc.stderr}\n{proc.stdout}"):
+            raise ValueError(f"mineru needs {room[2]} GiB of GPU memory and {room[1]} are free: "
+                             "stop what else uses the card, or import again when it is done")
+        raise ValueError(f"mineru failed: {_mineru_error(proc.stderr)}")
+    try:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(out)
+    except (OSError, zipfile.BadZipFile) as e:
+        raise ValueError(f"mineru produced no readable archive: {e}") from None
+    md_path = out / "markdown.md"
+    if not md_path.is_file():
+        raise ValueError("mineru produced no markdown")
+    md = md_path.read_text(encoding="utf-8", errors="replace")
+    pages = out / "structured_content.json"
+    if pages.is_file():  # every 4.0.12 zip has it; a later one without it still gives its markdown
+        # A sheet or a slide is not a page silica_read opens by number, and a photo has one.
+        md = _by_page(md, json.loads(pages.read_text(encoding="utf-8")), marked=src.suffix.lower() == ".pdf")
+    return md, out / "images"
+
+
+# The providers that read a PDF's text layer and nothing else: docling and mineru run OCR.
+_NO_OCR = ("pdfium", "opendataloader")
 
 PDF_PROVIDERS = {
     "pdfium": _via_pdfium,
@@ -1965,7 +2170,7 @@ def _converter_version(converter: str) -> str:
     return "unknown"
 
 
-def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: str = "") -> str:
+def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: str = "", unread: str = "") -> str:
     """Frontmatter block naming the converted file's real origin (absolute
     path), the document's own creation date when it states one, and the
     citation fields it declares (doi/arxiv/authors/title) — what a researcher
@@ -1978,7 +2183,11 @@ def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: st
     the hash says whether the original changed under it — a PDF replaced
     with the old `.md` left beside it kept every citation textually stable
     and derived from bytes nobody can reopen. `silica_read` and `silica_files`
-    report that as `source_state: stale`."""
+    report that as `source_state: stale`.
+
+    `unread` names the pages of the original this text lacks, kept here because
+    the note is what the index reads from now on: said once at the import, the
+    gap was gone from every listing after it (2026-12-12)."""
     import datetime
 
     from silica_core import __version__
@@ -1999,7 +2208,8 @@ def _provenance_fm(src: Path, md_text: str = "", converter: str = "", digest: st
     tail = (f'source_sha256: "{digest or hashlib.sha256(src.read_bytes()).hexdigest()}"\n'
             f'converter: "{converter or "unknown"}"\n'
             f'converter_version: "{_converter_version(converter)}; silica-core {__version__}"\n'
-            f'converted_at: "{datetime.datetime.now().astimezone().isoformat(timespec="seconds")}"\n')
+            f'converted_at: "{datetime.datetime.now().astimezone().isoformat(timespec="seconds")}"\n'
+            + (f'unread_pages: "{unread}"\n' if unread else ""))
     return f'---\n{"".join(lines)}source_file: "{quoted}"\n{tail}---\n\n'
 
 

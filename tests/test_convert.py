@@ -3,6 +3,7 @@
 Providers are mocked: docling/opendataloader are injected as fake modules and the
 mineru subprocess is patched, so no ML models / real PDFs / installs are needed.
 """
+import json
 import io
 import os
 import re
@@ -10,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 import types
 from pathlib import Path
 
@@ -527,6 +529,14 @@ def test_opendataloader_no_markdown_raises(tmp_vault, monkeypatch):
 
 # --- mineru provider --------------------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _mineru3(monkeypatch):
+    """The 3.x CLI unless a test says otherwise: whether `mineru-kit` is on this
+    machine's PATH must not decide which fake a test meets."""
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: False)
+
+
 def _fake_mineru_run(returncode=0, stderr="", write_md=True):
     def run(cmd, **kw):
         # Full pinned command (spec 2026-07-22): explicit non-generative backend
@@ -559,6 +569,142 @@ def test_pdf_mineru_provider_success(tmp_vault, monkeypatch):
     body = _inbox_note(conv.convert("paper.pdf")[0]).read_text(encoding="utf-8")
     assert "![[paper-h.jpg]]" in body
     assert (Path(CONFIG.vault_path) / "Inbox/Images/paper-h.jpg").is_file()
+
+
+def _fake_mineru_kit_run(seen: list, returncode=0, stderr=""):
+    """mineru >= 4: `mineru-kit parse SRC -o X.zip --format zip [--tier T]`,
+    a zip holding markdown.md and the images/ it links (4.0.12's layout)."""
+    def run(cmd, **kw):
+        if cmd[0] != "mineru-kit":
+            raise FileNotFoundError(cmd[0])  # the vault's git probe: not a repo here
+        seen.append(cmd)
+        if returncode == 0:
+            with zipfile.ZipFile(cmd[cmd.index("-o") + 1], "w") as z:
+                z.writestr("markdown.md", "# M\n\n![](images/page_5_chart_1.jpg)\n")
+                z.writestr("images/page_5_chart_1.jpg", b"img")
+                z.writestr("structured_content.json", json.dumps(_pages(
+                    [_block("title", "M")], [_block("header", "Relata di notifica")])))
+                z.writestr("images/page_6_equation_1.jpg", b"crop")  # unreferenced
+
+        class R:
+            pass
+
+        R.returncode, R.stderr, R.stdout = returncode, stderr, ""
+        return R()
+
+    return run
+
+
+def _block(kind: str, text: str) -> dict:
+    return {"type": kind, "bbox": [0, 0, 1, 1], "content": text}
+
+
+# cartella_01 as mineru 4.0.12 returned it, cut short: a typed act whose last page is its scanned notice of service.
+_ACT = [[_block("paragraph_title", "Cartella di pagamento"), _block("table", "| Ente | Riscossione |"),
+         _block("footer", "Fac-simile. Pagina 1 di 4")],
+        [_block("text", "Importo dovuto."), _block("footer", "Fac-simile. Pagina 2 di 4")],
+        [_block("header", "Relata di notifica"), _block("header", "Numero della cartella 117"),
+         _block("header", ""), _block("header", "Fac-simile. Pagina 3 di 4")],
+        [_block("text", "Il debitore."), _block("footer", "Fac-simile. Pagina 4 di 4")]]
+_ACT_MD = "## Cartella di pagamento\n\n| Ente | Riscossione |\n\nImporto dovuto.\n\nIl debitore.\n"
+
+
+def _pages(*pages) -> dict:
+    return {"pages": [{"page_idx": i, "blocks": p} for i, p in enumerate(pages)]}
+
+
+def test_a_scanned_page_mineru_took_for_headers_is_put_back_where_it_was():
+    lost = "Relata di notifica\n\nNumero della cartella 117"
+    assert conv._by_page(_ACT_MD, _pages(*_ACT)) == (
+        "<!-- p. 1 -->\n## Cartella di pagamento\n\n| Ente | Riscossione |\n\n"
+        f"<!-- p. 2 -->\nImporto dovuto.\n\n<!-- p. 3 -->\n{lost}\n\n<!-- p. 4 -->\nIl debitore.\n")
+    assert conv._by_page(_ACT_MD, _pages(*_ACT), marked=False) == _ACT_MD.replace("dovuto.", f"dovuto.\n\n{lost}")
+    for md, pages, there in (("Importo dovuto.\n", (_ACT[1], _ACT[2]), f"Importo dovuto.\n\n{lost}\n"),
+                             ("Importo dovuto.\n", (_ACT[2], _ACT[1]), f"{lost}\n\nImporto dovuto.\n")):
+        assert conv._by_page(md, _pages(*pages), marked=False) == there
+
+
+def test_a_document_of_nothing_but_such_pages_keeps_every_word():
+    two = [_block("header", "Relata di notifica"), _block("header", "Cartella 118")]
+    assert conv._by_page("", _pages(_ACT[2][:2], two)) == (
+        "<!-- p. 1 -->\nRelata di notifica\n\nNumero della cartella 117\n\n"
+        "<!-- p. 2 -->\nRelata di notifica\n\nCartella 118\n")
+
+
+def test_a_page_that_goes_on_with_a_sentence_is_marked_at_its_first_new_paragraph():
+    pages = _pages([_block("text", "The tenant shall")], [_block("text", "pay the rent."), _block("text", "Clause 2.")])
+    assert conv._by_page("The tenant shall pay the rent.\n\nClause 2.\n", pages) == (
+        "<!-- p. 1 -->\nThe tenant shall pay the rent.\n\n<!-- p. 2 -->\nClause 2.\n")
+
+
+def test_running_headers_page_numbers_and_figures_change_nothing():
+    book = [[_block("header", "Chapter 3"), _block("text", "Prose."), _block("page_number", "12")],
+            [_block("header", "Chapter 3"), _block("page_number", "13")],   # a blank verso
+            [{**_block("image", ""), "image_source": "images/a.jpg"}, _block("header", "A plate")], []]
+    md = "Prose.\n\n![](images/a.jpg)\n"
+    assert conv._by_page(md, _pages(*book), marked=False) == md
+    assert conv._by_page(md, _pages(*book)) == "<!-- p. 1 -->\nProse.\n\n<!-- p. 3 -->\n![](images/a.jpg)\n"
+
+
+def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeypatch):
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    seen: list = []
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run(seen))
+
+    body = _inbox_note(conv.convert("paper.pdf")[0]).read_text(encoding="utf-8")
+
+    (cmd,) = seen
+    assert cmd[:3] == ["mineru-kit", "parse", str(Path(CONFIG.vault_path) / "paper.pdf")]
+    assert cmd[cmd.index("--format") + 1] == "zip"
+    assert cmd[cmd.index("--tier") + 1] == "standard"
+    assert "![[paper-page_5_chart_1.jpg]]" in body
+    assert "Relata di notifica" in body, "read by the OCR and left out of its markdown"
+    images = Path(CONFIG.vault_path) / "Inbox/Images"
+    assert [p.name for p in images.iterdir()] == ["paper-page_5_chart_1.jpg"]
+
+
+def test_mineru4_out_of_gpu_memory_says_so_and_how_much(tmp_vault, monkeypatch):
+    """Its own last line is "Engine core initialization failed. See root cause
+    above", and above never reached the person (2026-12-12)."""
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    stderr = ("(EngineCore pid=3360756) ValueError: Free memory on device cuda:0 (5.79/11.6 GiB) on startup is less than "
+              "desired GPU memory utilization (0.5, 5.8 GiB). Decrease GPU memory utilization or reduce GPU memory used "
+              "by other processes.\nError: Failed to parse in/paper.pdf: Engine core initialization failed. "
+              "See root cause above. Failed core proc(s): {}\n")
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run([], 1, stderr))
+    with pytest.raises(ValueError, match=r"needs 5\.8 GiB of GPU memory and 5\.79 are free"):
+        conv.convert("paper.pdf")
+
+
+def test_mineru4_failure_names_the_last_error_line(tmp_vault, monkeypatch):
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    stderr = ("2026-10-23 | INFO | loading\n"
+              "Error: Failed to parse paper.pdf: quality_tier_unavailable\n")
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run([], 1, stderr))
+    with pytest.raises(ValueError, match="mineru failed: Error: Failed to parse paper.pdf"):
+        conv.convert("paper.pdf")
+
+
+@pytest.mark.parametrize("ext, tier", [(".pdf", ["--tier", "standard"]), (".png", ["--tier", "standard"]),
+                                       (".pptx", []), (".xlsx", [])])
+def test_mineru4_names_a_tier_for_a_pdf_and_an_image_alone(tmp_vault, monkeypatch, ext, tier):
+    """An .xlsx given one is refused: "'xlsx' files use tier 'flash'"."""
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note(f"file{ext}", "x")
+    seen: list = []
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run(seen))
+
+    conv.convert(f"file{ext}")
+
+    (cmd,) = seen
+    assert cmd[cmd.index("--format") + 2:] == tier
 
 
 # --- images and OOXML: mineru is the only backend ---------------------------

@@ -182,8 +182,8 @@ _PY_BASES = re.compile(r"\bclass\s+\w+\s*\(([^)]*)\)")
 _CPP_BASES = re.compile(r"\b(?:class|struct)\s+\w+\s*:\s*([^{]+)")
 # A trailing comment is cut off the signature once, before any of the three
 # patterns above run, rather than excluded inside each of them. A declaration
-# line is stored verbatim including its comment, so `class Config:  # noqa`
-# would otherwise read `noqa` as a declared base, and `implements B // see C, D`
+# line is stored verbatim including its comment, so a `class Config:` with a
+# trailing noqa would otherwise read `noqa` as a declared base, and `implements B // see C, D`
 # would read `D`. Fabricating a base is worse than missing one: a porting agent
 # acts on it. Matching the comment TOKENS and not the characters matters: a
 # bare `/` is division, and excluding the character would cut the closing `>`

@@ -5,9 +5,20 @@
 vault, or the tool registry another test sees."""
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
-import pytest
+# Before anything imports silica_core: config reads SILICA_HOME/.env as it is imported,
+# and a developer's SILICA_STT_PROVIDER reached the suite and failed a test
+# (2026-12-12). Subprocesses inherit this too.
+_SUITE_HOME = tempfile.mkdtemp(prefix="silica-core-suite-home-")
+os.environ["SILICA_HOME"] = _SUITE_HOME
+atexit.register(shutil.rmtree, _SUITE_HOME, ignore_errors=True)
+
+import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
