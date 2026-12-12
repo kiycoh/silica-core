@@ -683,8 +683,8 @@ def _failures() -> dict[str, str]:
         return {}
 
 
-def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
-    """(rel, Path) for every regular file under the root, plus what the walk
+def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
+    """(rel, full path) for every regular file under the root, plus what the walk
     did not enter or list as (rel + "/", None) for a directory and (rel, None)
     for a file: hidden names, NOISE_DIRS, and `.silicaignore`, on files and
     directories alike. String paths and one relpath per directory: pathlib
@@ -700,6 +700,7 @@ def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None
     root_s = str(root)
     skip = _paths.ignore_path_matcher(root)
     for dirpath, dirnames, filenames in os.walk(base or root):
+        here = os.path.join(dirpath, "")
         rel_dir = os.path.relpath(dirpath, root_s).replace(os.sep, "/")
         prefix = "" if rel_dir == "." else rel_dir + "/"
         keep = []
@@ -716,7 +717,13 @@ def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None
                 continue
             rel = prefix + name
             if allowed is None or allowed(rel):
-                yield rel, (None if skip(rel) else Path(dirpath, name))
+                yield rel, (None if skip(rel) else here + name)
+
+
+def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
+    """`_walk_strings` with a Path for each file, for a caller that opens it."""
+    for rel, full in _walk_strings(base, allowed):
+        yield rel, None if full is None else Path(full)
 
 
 def _notes() -> dict[str, float]:
@@ -739,27 +746,27 @@ def _inventory(base: Path | None = None,
 
     out: dict[str, float] = {}
     unextracted: list[str] = []
-    for rel, full in _walk(base, allowed):
-        if full is None:
+    for rel, path in _walk_strings(base, allowed):
+        if path is None:
             continue
-        suffix = full.suffix.lower()
-        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(full, allowed) is None):
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(Path(path), allowed) is None):
             try:
-                out[rel] = full.stat().st_mtime
+                out[rel] = os.stat(path).st_mtime
             except OSError:
                 continue
-            if allowed is not None and suffix == ".pdf" and full.with_suffix(".md").is_file() \
-                    and not _pdf_text(rel, full)[0]:
+            if allowed is not None and suffix == ".pdf" and Path(path).with_suffix(".md").is_file() \
+                    and not _pdf_text(rel, Path(path))[0]:
                 unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
         elif _is_code(rel):
             try:
-                st = full.stat()
+                st = os.stat(path)
             except OSError:
                 continue
             if st.st_size <= _CODE_MAX_BYTES:
                 out[rel] = st.st_mtime
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS and suffix != ".pdf" \
-                and _sidecar_of(full, allowed) is None:
+                and _sidecar_of(Path(path), allowed) is None:
             unextracted.append(rel)
     return dict(sorted(out.items())), unextracted
 
