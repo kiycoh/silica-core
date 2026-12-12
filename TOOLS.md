@@ -50,9 +50,15 @@ exactly one `status`:
 | `failed` | read or conversion failed; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
-Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, modified?}],
-counts: {indexed, changed, excluded, failed, unconverted}, excluded_dirs,
+Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?}],
+counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs,
 truncated, next_cursor, index}`.
+
+A PDF with text can still hold a page that is a scan, as a notice of service
+bound into a typed act is. It stays `indexed`, its row names those pages in
+`unread_pages` (`"2-7, 9"`), and the reply counts them whatever `status`
+filters; both are absent when there are none. A blank page is not one. No
+search reaches them, and `silica_read` of one is `error.unconverted`.
 
 The folders the walk does not enter (hidden, or an ignore rule) are a count,
 `excluded_dirs`, in every listing and rows only under `status=excluded`;
@@ -330,7 +336,7 @@ one section by heading title (exact or unique prefix), or the whole file when
 it fits. The outline always comes along; it is cheap and removes a tool.
 
 Reply: `{path, version, start, end, text, truncated, next_start,
-outline: [{level, title, line}], source?, source_state?, pages?, page_map?,
+outline: [{level, title, line}], source?, source_state?, pages?, unread_pages?, page_map?,
 extract_path?}`.
 
 - `expect_version` that does not match the file returns `error.changed` with
