@@ -358,8 +358,11 @@ each hit's `score`, `matched_terms`, `coverage` and the reply's
 `terms_absent` read as without it, and a reranked hit carries
 `rerank_score`. The reply's `rerank` says `{"ran": true, "model", "pool"}`,
 or `{"ran": false, "why"}` with the fused order kept: an endpoint down, slow
-(10 s) or malformed, or a host that is not loopback, to which nothing is
-sent. Off, the reply has no `rerank` key. A section no leg retrieved is
+(10 s, and then off until the process restarts) or malformed, or a host that
+is not loopback, to which nothing is sent. `silica-core models install` puts
+one on a Linux machine with an NVIDIA GPU; the MCP server then starts it and
+uses it, unless `SILICA_RERANK_BASE_URL` is set or the folder's code is
+indexed. Off, the reply has no `rerank` key. A section no leg retrieved is
 never in the pool, so the pass cannot find what the search did not.
 
 ## 3. `silica_read` — a located slice, never a surprise

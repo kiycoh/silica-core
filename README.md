@@ -222,18 +222,30 @@ Docker and the REPL are in [public/harnesses.md](public/harnesses.md).
 ## A stronger embedder and a reranker
 
 Off unless you set it up. It is for questions asked in other words than the
-text's, on a machine with a GPU: two model servers stay running beside
-silica-core, and the two below held about 5 GiB of GPU memory here.
+text's, on a machine with a GPU.
 
 **The reranker** reads the question and each of the first 20 passages
-together and reorders them. [llama.cpp](https://github.com/ggml-org/llama.cpp)
-serves it, from a GGUF file of `bge-reranker-v2-m3`:
+together and reorders them. On Linux with an NVIDIA GPU one command installs
+it:
+
+```bash
+silica-core models install
+```
+
+It says what it downloads (about 675 MB: the official build of
+[llama.cpp](https://github.com/ggml-org/llama.cpp) and `bge-reranker-v2-m3`,
+both checked by checksum), asks, and tries it. From the next session the Claude
+Code plugin starts the server and uses it, in folders whose code is not
+indexed. The server stays on and holds under 600 MiB of GPU memory. To take it
+away, delete `~/.silica/models` and `~/.silica/models.json`.
+
+On another machine, or with a server of your own, start it by hand:
 
 ```bash
 llama-server -m bge-reranker-v2-m3-Q8_0.gguf --reranking --host 127.0.0.1 --port 1241
 ```
 
-Name it in `~/.silica/.env`, which the CLI and every MCP server read when they
+and name it in `~/.silica/.env`, which the CLI and every MCP server read when they
 start, the Claude Code plugin's too:
 
 ```bash

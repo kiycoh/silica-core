@@ -82,6 +82,19 @@ def check_embeddings(config: Any) -> CheckResult:
     return CheckResult("embeddings", "ok" if n else "warn", f"{where}, {n} section vectors", "" if n else "run `silica-core index --embed`")
 
 
+def check_reranker(config: Any) -> CheckResult:
+    from silica_core import models
+    entry = models.installed()
+    if own := config.rerank_base_url.strip():
+        if entry is None or own != models.base_url(entry):
+            return CheckResult("reranker", "ok", f"{config.rerank_model} @ {own}")
+    if entry is None:
+        return CheckResult("reranker", "ok", "off; `silica-core models install` adds one on a machine with an NVIDIA GPU")
+    if models.ready(entry["port"]):
+        return CheckResult("reranker", "ok", f"{models.RERANKER.what}: installed, answering on port {entry['port']}")
+    return CheckResult("reranker", "ok", f"{models.RERANKER.what}: installed, not running; the plugin starts it")
+
+
 def check_model(config: Any) -> CheckResult:
     from silica_core.repl import endpoint
     model, base, key = endpoint()
@@ -91,7 +104,7 @@ def check_model(config: Any) -> CheckResult:
                        "" if (key or "localhost" in base) else "no API key found for this provider")
 
 
-CHECKS = (check_root, check_index, check_embeddings, check_model, check_extras, check_converters, check_quarantine)
+CHECKS = (check_root, check_index, check_embeddings, check_reranker, check_model, check_extras, check_converters, check_quarantine)
 
 
 def run_checks(config: Any) -> list[CheckResult]:

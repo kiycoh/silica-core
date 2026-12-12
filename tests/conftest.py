@@ -72,6 +72,8 @@ def _isolate_vault_path(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config_mod.CONFIG, "vault_path", str(tmp_path / "isolated_vault"))
     monkeypatch.setattr(config_mod.CONFIG, "embedding_base_url", "")  # the extension is off unless a test turns it on
     monkeypatch.setattr(config_mod.CONFIG, "rerank_base_url", "")  # so is the rerank pass, whatever ~/.silica/.env names
+    import silica_core.rerank as rerank_mod
+    monkeypatch.setattr(rerank_mod, "_off", "")  # one test's timed-out reranker must not turn off the next one's
 
 
 @pytest.fixture(scope="session")

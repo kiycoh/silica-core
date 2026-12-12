@@ -32,6 +32,9 @@ from silica_core.embeddings import _LOCAL_HOSTS
 # ~5k tokens; past 10 s the reranker is treated as down and the fused order
 # is served, so a stuck server slows each search by 10 s at most.
 _TIMEOUT_S = 10.0
+# Why the pass is off in this process: one that timed out is not asked again,
+# or a machine too slow for it would pay the 10 s at every search.
+_off = ""
 
 
 def enabled() -> bool:
@@ -59,9 +62,23 @@ def scores(query: str, documents: list[str]) -> list[float]:
     """One relevance score per document, in the order given, never the
     answer's order. Raises on a refused, slow or malformed answer, one that
     skips a document included: the caller keeps the order it had."""
-    reply = _post(CONFIG.rerank_base_url.strip().rstrip("/") + "/rerank",
-                  {"model": CONFIG.rerank_model, "query": query, "documents": documents,
-                   "top_n": len(documents)})
+    global _off
+    import httpx
+
+    if _off:
+        raise RuntimeError(_off)
+    try:
+        reply = _post(CONFIG.rerank_base_url.strip().rstrip("/") + "/rerank",
+                      {"model": CONFIG.rerank_model, "query": query, "documents": documents,
+                       "top_n": len(documents)})
+    except httpx.TimeoutException as e:
+        _off = f"the reranker took more than {_TIMEOUT_S:.0f} s and is off until restart"
+        raise RuntimeError(_off) from e
+    except httpx.ConnectError:
+        from silica_core import models
+
+        models.restart_if_ours()  # for the next search; this one is served in the order it had
+        raise
     if not isinstance(reply, dict) or not isinstance(reply.get("results"), list):
         raise ValueError(f"the reranker answered no results list: {str(reply)[:200]}")
     out: dict[int, float] = {}
