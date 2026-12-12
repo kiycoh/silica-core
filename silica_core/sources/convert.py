@@ -1870,6 +1870,10 @@ def _has_mineru_kit() -> bool:
     return shutil.which("mineru-kit") is not None
 
 
+# vLLM, which mineru 4 starts for its reading model, says why it would not start
+# on one line among hundreds, and mineru's last line only points at it.
+_NO_GPU_ROOM = re.compile(r"Free memory on device \S+ \(([\d.]+)/[\d.]+ GiB\).{0,80}?\([\d.]+, ([\d.]+) GiB\)")
+
 # The blocks mineru 4's markdown leaves out of a page (docvortex PAGE_AUXILIARY_BLOCK_TYPES, 4.0.12).
 _MINERU4_MARGIN = ("header", "footer", "page_number", "aside_text")
 
@@ -1947,6 +1951,9 @@ def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
         env={**os.environ, "COLUMNS": "400"},
     )
     if proc.returncode != 0:
+        if room := _NO_GPU_ROOM.search(f"{proc.stderr}\n{proc.stdout}"):
+            raise ValueError(f"mineru needs {room[2]} GiB of GPU memory and {room[1]} are free: "
+                             "stop what else uses the card, or import again when it is done")
         raise ValueError(f"mineru failed: {_mineru_error(proc.stderr)}")
     try:
         with zipfile.ZipFile(archive) as z:

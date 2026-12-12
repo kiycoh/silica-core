@@ -665,6 +665,21 @@ def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeyp
     assert [p.name for p in images.iterdir()] == ["paper-page_5_chart_1.jpg"]
 
 
+def test_mineru4_out_of_gpu_memory_says_so_and_how_much(tmp_vault, monkeypatch):
+    """Its own last line is "Engine core initialization failed. See root cause
+    above", and above never reached the person (2026-12-12)."""
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    stderr = ("(EngineCore pid=3360756) ValueError: Free memory on device cuda:0 (5.79/11.6 GiB) on startup is less than "
+              "desired GPU memory utilization (0.5, 5.8 GiB). Decrease GPU memory utilization or reduce GPU memory used "
+              "by other processes.\nError: Failed to parse in/paper.pdf: Engine core initialization failed. "
+              "See root cause above. Failed core proc(s): {}\n")
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run([], 1, stderr))
+    with pytest.raises(ValueError, match=r"needs 5\.8 GiB of GPU memory and 5\.79 are free"):
+        conv.convert("paper.pdf")
+
+
 def test_mineru4_failure_names_the_last_error_line(tmp_vault, monkeypatch):
     monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
     monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
