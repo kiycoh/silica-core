@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 import types
 from pathlib import Path
 
@@ -527,6 +528,14 @@ def test_opendataloader_no_markdown_raises(tmp_vault, monkeypatch):
 
 # --- mineru provider --------------------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _mineru3(monkeypatch):
+    """The 3.x CLI unless a test says otherwise: whether `mineru-kit` is on this
+    machine's PATH must not decide which fake a test meets."""
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: False)
+
+
 def _fake_mineru_run(returncode=0, stderr="", write_md=True):
     def run(cmd, **kw):
         # Full pinned command (spec 2026-07-22): explicit non-generative backend
@@ -559,6 +568,73 @@ def test_pdf_mineru_provider_success(tmp_vault, monkeypatch):
     body = _inbox_note(conv.convert("paper.pdf")[0]).read_text(encoding="utf-8")
     assert "![[paper-h.jpg]]" in body
     assert (Path(CONFIG.vault_path) / "Inbox/Images/paper-h.jpg").is_file()
+
+
+def _fake_mineru_kit_run(seen: list, returncode=0, stderr=""):
+    """mineru >= 4: `mineru-kit parse SRC -o X.zip --format zip [--tier T]`,
+    a zip holding markdown.md and the images/ it links (4.0.12's layout)."""
+    def run(cmd, **kw):
+        if cmd[0] != "mineru-kit":
+            raise FileNotFoundError(cmd[0])  # the vault's git probe: not a repo here
+        seen.append(cmd)
+        if returncode == 0:
+            with zipfile.ZipFile(cmd[cmd.index("-o") + 1], "w") as z:
+                z.writestr("markdown.md", "# M\n\n![](images/page_5_chart_1.jpg)\n")
+                z.writestr("images/page_5_chart_1.jpg", b"img")
+                z.writestr("images/page_6_equation_1.jpg", b"crop")  # unreferenced
+
+        class R:
+            pass
+
+        R.returncode, R.stderr, R.stdout = returncode, stderr, ""
+        return R()
+
+    return run
+
+
+def test_mineru4_reads_the_zip_and_copies_only_linked_figures(tmp_vault, monkeypatch):
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    seen: list = []
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run(seen))
+
+    body = _inbox_note(conv.convert("paper.pdf")[0]).read_text(encoding="utf-8")
+
+    (cmd,) = seen
+    assert cmd[:3] == ["mineru-kit", "parse", str(Path(CONFIG.vault_path) / "paper.pdf")]
+    assert cmd[cmd.index("--format") + 1] == "zip"
+    assert cmd[cmd.index("--tier") + 1] == "standard"
+    assert "![[paper-page_5_chart_1.jpg]]" in body
+    images = Path(CONFIG.vault_path) / "Inbox/Images"
+    assert [p.name for p in images.iterdir()] == ["paper-page_5_chart_1.jpg"]
+
+
+def test_mineru4_failure_names_the_last_error_line(tmp_vault, monkeypatch):
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note("paper.pdf", "x")
+    stderr = ("2026-10-23 | INFO | loading\n"
+              "Error: Failed to parse paper.pdf: quality_tier_unavailable\n")
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run([], 1, stderr))
+    with pytest.raises(ValueError, match="mineru failed: Error: Failed to parse paper.pdf"):
+        conv.convert("paper.pdf")
+
+
+@pytest.mark.parametrize("ext, tier", [(".pdf", ["--tier", "standard"]), (".png", ["--tier", "standard"]),
+                                       (".pptx", []), (".xlsx", [])])
+def test_mineru4_names_a_tier_for_a_pdf_and_an_image_alone(tmp_vault, monkeypatch, ext, tier):
+    """An .xlsx given one is refused: "'xlsx' files use tier 'flash'"."""
+    monkeypatch.setattr(CONFIG, "pdf_provider", "mineru")
+    monkeypatch.setattr(conv, "_has_mineru_kit", lambda: True)
+    tmp_vault.note(f"file{ext}", "x")
+    seen: list = []
+    monkeypatch.setattr(conv.subprocess, "run", _fake_mineru_kit_run(seen))
+
+    conv.convert(f"file{ext}")
+
+    (cmd,) = seen
+    assert cmd[cmd.index("--format") + 2:] == tier
 
 
 # --- images and OOXML: mineru is the only backend ---------------------------

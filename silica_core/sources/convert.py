@@ -78,8 +78,8 @@ from silica_core.kernel.text.sanitize import strip_degenerate_runs
 logger = logging.getLogger(__name__)
 
 
-def _reap_with_parent_factory():
-    """`preexec_fn` that makes the kernel kill this child with its parent.
+def _reap_with_parent():
+    """A `preexec_fn`, made at each spawn, that makes the kernel kill the child with its parent.
 
     The converters here are long-running and hold real resources — mineru
     keeps the GPU for a minute or more per book. `subprocess.run` reaps them on
@@ -109,13 +109,16 @@ def _reap_with_parent_factory():
         return None
     _PR_SET_PDEATHSIG = 1
 
-    def _reap_with_parent() -> None:
+    parent = os.getpid()
+
+    def arm() -> None:
         libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        # A parent already dead by that line sends nothing, and the child would run on.
+        if os.getppid() != parent:
+            os._exit(1)
 
-    return _reap_with_parent
+    return arm
 
-
-_REAP_WITH_PARENT = _reap_with_parent_factory()
 
 _IMG_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
@@ -145,6 +148,17 @@ _MINERU_TIMEOUT_S = 3600
 # the user installed. `_mineru_error` is the place that reads the damage — an
 # unknown flag comes back as the error line, not as a silent empty convert.
 _MINERU_ARGS = ["-m", "auto", "-f", "true", "-t", "true"]
+
+# mineru >= 4 (4.0.12, 2026-10-23): `mineru` became the document-library CLI,
+# which parses the first 10 pages unless told otherwise, and the stateless
+# converter moved to `mineru-kit parse` with -b/-m/-f/-t gone in favour of a
+# quality tier. Standard, upstream's own PDF default, adds a VLM to the small
+# models: on Lezione 12 (25 formula slides) basic's formula OCR wrote
+# `\pmb{\mathscr{v}}` for a bold v and garbled the norm bars, standard read both.
+# Only PDFs and images take a tier: an .xlsx given one is refused ("'xlsx' files
+# use tier 'flash'"). Measured on the RTX 4080 laptop: ~40 s to start the VLM
+# per call (minutes on the very first, which compiles), then ~0.8 s a page.
+_MINERU4_TIER = "standard"
 
 # stderr triage (see _mineru_error): noise = loguru INFO/DEBUG, uvicorn banner
 # lines, tqdm progress bars; error-ish = a line naming an error/exception.
@@ -598,7 +612,7 @@ def _doc_to_md(target: str, dest_dir: str, beside: bool = False) -> list[str]:
             # provider reads text layers only, so name the provider that does.
             raise ValueError(
                 f"no text extracted from {src.name} — a scanned document needs OCR: "
-                "`pip install 'mineru[pipeline]'` and set SILICA_PDF_PROVIDER=mineru"
+                "`pip install 'mineru[full]'` and set SILICA_PDF_PROVIDER=mineru"
             )
         # Copy only images the markdown references: mineru dumps every crop it
         # detects (477 files for a 200-page book, 19 referenced) — the rest
@@ -1508,7 +1522,7 @@ def _legacy_office_to_pdf(src: Path, workdir: Path) -> Path:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=_SOFFICE_TIMEOUT_S,
             stdin=subprocess.DEVNULL,  # never let it wait on a terminal
-            preexec_fn=_REAP_WITH_PARENT,
+            preexec_fn=_reap_with_parent(),
         )
     except subprocess.TimeoutExpired:
         status, detail = probe_soffice()
@@ -1564,7 +1578,7 @@ def _media_to_wav(src: Path, workdir: Path) -> Path:
             [exe, *_FFMPEG_ARGS, "-i", str(src), "-vn",
              "-ac", "1", "-ar", _ASR_SAMPLE_RATE, "-f", "wav", str(wav)],
             capture_output=True, text=True, timeout=_FFMPEG_TIMEOUT_S,
-            preexec_fn=_REAP_WITH_PARENT,
+            preexec_fn=_reap_with_parent(),
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"ffmpeg timed out after {_FFMPEG_TIMEOUT_S}s on {src.name}") from None
@@ -1657,7 +1671,7 @@ def _asr_via_whispercpp(wav: Path) -> str:
         cmd += ["-l", CONFIG.stt_lang.strip()]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=_ASR_TIMEOUT_S, preexec_fn=_REAP_WITH_PARENT)
+                              timeout=_ASR_TIMEOUT_S, preexec_fn=_reap_with_parent())
     except subprocess.TimeoutExpired:
         raise ValueError(f"whisper.cpp timed out after {_ASR_TIMEOUT_S}s") from None
     vtt = out.with_suffix(".vtt")
@@ -1745,15 +1759,17 @@ def _pdf_via_mineru(src: Path, workdir: Path) -> tuple[str, Path]:
     recursive glob below finds the markdown under either.
     """
     out = workdir / "out"
+    if _has_mineru_kit():
+        return _via_mineru_kit(src, out)
     try:
         proc = subprocess.run(
             ["mineru", "-p", str(src), "-o", str(out), "-b", _MINERU_BACKEND, *_MINERU_ARGS],
             capture_output=True, text=True, timeout=_MINERU_TIMEOUT_S,
-            preexec_fn=_REAP_WITH_PARENT,  # killing the batch must free the GPU
+            preexec_fn=_reap_with_parent(),  # killing the batch must free the GPU
         )
     except FileNotFoundError:
         raise ValueError(
-            "mineru not installed — `pip install 'mineru[pipeline]'`, "
+            "mineru not installed — `pip install 'mineru[full]'`, "
             "or set SILICA_PDF_PROVIDER to docling/opendataloader"
         ) from None
     if proc.returncode != 0:
@@ -1767,6 +1783,41 @@ def _pdf_via_mineru(src: Path, workdir: Path) -> tuple[str, Path]:
         raise ValueError("mineru produced no markdown")
     md_path = Path(hits[0])
     return md_path.read_text(encoding="utf-8", errors="replace"), md_path.parent / "images"
+
+
+def _has_mineru_kit() -> bool:
+    """mineru >= 4 is on PATH: both CLIs ship together, so `mineru` alone
+    cannot tell the versions apart."""
+    return shutil.which("mineru-kit") is not None
+
+
+def _via_mineru_kit(src: Path, out: Path) -> tuple[str, Path]:
+    """mineru >= 4: one zip holding `markdown.md` and the `images/` it links.
+
+    The zip and not markdown: `--format markdown` writes the text alone, so the
+    figures a lecture links (52 in Lezione 27) would never reach the vault.
+    """
+    archive = out.with_suffix(".zip")
+    tier = ["--tier", _MINERU4_TIER] if src.suffix.lower() in (".pdf", *IMG_EXTS) else []
+    proc = subprocess.run(
+        ["mineru-kit", "parse", str(src), "-o", str(archive), "--format", "zip", *tier],
+        capture_output=True, text=True, timeout=_MINERU_TIMEOUT_S,
+        preexec_fn=_reap_with_parent(),  # killing the batch must free the GPU
+        # Its "Error: ..." line is wrapped at 80 columns off a terminal, and
+        # _mineru_error keeps one line: the half that names no cause.
+        env={**os.environ, "COLUMNS": "400"},
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"mineru failed: {_mineru_error(proc.stderr)}")
+    try:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(out)
+    except (OSError, zipfile.BadZipFile) as e:
+        raise ValueError(f"mineru produced no readable archive: {e}") from None
+    md_path = out / "markdown.md"
+    if not md_path.is_file():
+        raise ValueError("mineru produced no markdown")
+    return md_path.read_text(encoding="utf-8", errors="replace"), out / "images"
 
 
 PDF_PROVIDERS = {

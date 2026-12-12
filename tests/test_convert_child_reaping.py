@@ -48,12 +48,16 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def test_a_conversion_child_dies_when_its_parent_is_killed():
+@pytest.mark.parametrize("late", [0, 0.5])
+def test_a_conversion_child_dies_when_its_parent_is_killed(late):
+    """Late, the parent is gone before the child asks for the signal, and none comes:
+    it ran on as an orphan (one full run of 2026-12-12, on a loaded machine)."""
     script = (
-        f"import subprocess, sys; sys.path.insert(0, {REPO!r});\n"
-        "from silica_core.sources.convert import _REAP_WITH_PARENT\n"
+        f"import subprocess, sys, time; sys.path.insert(0, {REPO!r});\n"
+        "from silica_core.sources.convert import _reap_with_parent\n"
+        "arm = _reap_with_parent()\n"
         "print('up', flush=True)\n"
-        "subprocess.run(['sleep', '60'], preexec_fn=_REAP_WITH_PARENT)\n"
+        f"subprocess.run(['sleep', '60'], preexec_fn=lambda: (time.sleep({late}), arm()))\n"
     )
     parent = subprocess.Popen(
         [sys.executable, "-c", script], stdout=subprocess.PIPE, text=True
