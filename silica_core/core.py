@@ -515,6 +515,13 @@ def _noted_unread(text: str) -> str:
     return said if isinstance(said, str) else ""
 
 
+def _unread_count(rel: str, text: str) -> int:
+    """How many pages of a document the index read, given its `text`, hold something nobody read."""
+    from silica_core.sources.convert import page_list
+
+    return len(_unread_pages(rel, _root() / rel) if rel.lower().endswith(".pdf") else page_list(_noted_unread(text)))
+
+
 def _unread_error(page: int, rel: str) -> dict:
     return _error("unconverted", f"p. {page} of {rel} is a scan or a drawing with no text; "
                                  f"run `SILICA_PDF_PROVIDER=mineru silica-core import {rel}`")
@@ -1090,7 +1097,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     meta = _load_meta()
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
-        meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {},
+        meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {}, "unread_pages": {},
                 "tokenizer": TOKENIZER_VERSION}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
         store = get_store(_index_name())
@@ -1118,6 +1125,13 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         # done. On an index from before ADR-0181 that is every note, once: 0.76 s
         # over 5,050 notes, 2,000 of them parts, page cache warm (2026-11-28).
         source_at: dict[str, float] = meta.setdefault("source_at", {})
+        # Document -> how many of its pages nobody read (`_unread_count`), kept here
+        # because a search counts them and must not open a file to do it. An index
+        # from before the count gets it once, from what is already extracted.
+        if "unread_pages" not in meta:
+            meta["unread_pages"] = {r: n for r in stamps if r.lower().endswith((".pdf", ".md"))
+                                    if (n := _unread_count(r, "" if r.lower().endswith(".pdf") else _head(root / r)))}
+        unread: dict[str, int] = meta["unread_pages"]
         marked: set[str] = set()
         for rel in [r for r, mt in stamps.items() if r.lower().endswith(".md") and source_at.get(r) != mt]:
             head = _head(root / rel)
@@ -1182,6 +1196,9 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             store.upsert(rel, Path(rel).stem, text if rel.lower().endswith(".pdf") else _unmarked(text))
             stamps[rel] = mt
             skipped.pop(rel, None)
+            unread.pop(rel, None)
+            if pages := _unread_count(rel, text):
+                unread[rel] = pages
             sources.pop(rel, None)
             if (src := _source_of(rel, text)) != rel:
                 sources[rel] = src
@@ -1204,6 +1221,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         for gone in [p for p in {**sources, **source_at} if p not in stamps]:
             sources.pop(gone, None)
             source_at.pop(gone, None)
+        for gone in [p for p in unread if p not in stamps]:
+            unread.pop(gone)
         _flush(store, meta, failed)
         # Every live document is now stamped, skipped or failed, so the state is
         # known without another walk: only the failures are still pending.
@@ -1688,7 +1707,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         read_at.get(r) != mt for r, mt in meta.get("stamps", {}).items() if r.lower().endswith(".md"))
     if warm["state"] != "warming" and (
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
-            or (state["state"] == "ready" and unsourced)):
+            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(rebuild=state["state"] == "cold", embed=embeddings.lazy_embed(), live=live,
                             wait=False)["index"]
@@ -1728,14 +1747,19 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
     unread = _unread_rows(scope, unextracted or [], allowed)
+    docs = {_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}
+    # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
+    partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}
     visible = {
         "folder": scope,
-        "docs": len({_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}),
+        "docs": len(docs),
         "unconverted": sum(1 for r in unread if r["status"] == "unconverted"),
         "failed": sum(1 for r in unread if r["status"] == "failed")}
     if within is not None:
         visible = {"within": len(within), "docs": visible["docs"], "unconverted": visible["unconverted"],
                    "failed": visible["failed"]}
+    if partly:
+        visible["unread_pages"] = {"files": len(partly), "pages": sum(partly.values())}
     # Not named here: through this surface deepseek-v4-flash-0731 called a
     # folder of unread .docx silent in 0 of 20 turns even before this fix,
     # with the count at 0 and no path named, because it asks silica_files

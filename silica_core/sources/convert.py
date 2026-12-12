@@ -694,7 +694,11 @@ def drawn_pages(full: Path, pages: list[int]) -> list[int]:
     out = []
     try:
         for n in pages:
-            page = pdf[n - 1]
+            try:
+                page = pdf[n - 1]
+            except pdfium.PdfiumError:  # a page nobody could open is a page nobody read; the index build asks, and goes on
+                out.append(n)
+                continue
             if raw.FPDFPage_CountObjects(page.raw) > 0:
                 out.append(n)
             page.close()
