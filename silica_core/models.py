@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -239,26 +240,42 @@ def _unpack() -> None:
         _fetch(runtime, archive)
         with tarfile.open(archive) as t:
             t.extractall(unpacked, filter="data")
+        shutil.rmtree(_path(runtime), ignore_errors=True)  # there without its llama-server, or nobody would unpack it
         unpacked.replace(_path(runtime))
 
 
-def _listed(binary: Path) -> list[str]:
-    """The cards llama.cpp sees, one `name: description (memory)` each."""
+def _listed(binary: Path) -> dict[str, str]:
+    """The cards llama.cpp sees: its name for each, and the card's own."""
     said = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, timeout=60)
-    return [line.strip() for line in (said.stdout + said.stderr).splitlines() if " MiB free)" in line]
+    if said.returncode:
+        raise RuntimeError(f"llama.cpp does not run here: {(said.stderr or said.stdout).strip()[-400:] or said.returncode}")
+    lines = (line.strip().partition(": ") for line in (said.stdout + said.stderr).splitlines() if " MiB free)" in line)
+    return {name: card.rpartition(" (")[0] for name, _, card in lines}
 
 
-def _device(binary: Path, card: Gpu | None, named: str) -> str:
-    """llama.cpp's name for `card`, or the `named` one if it lists it. Its own
-    default spreads over what it finds, an integrated card included."""
+def _device(binary: Path, card: Gpu | None, named: str) -> tuple[str, str]:
+    """llama.cpp's name for `card`, or the `named` one if it lists it, and the
+    card's own. Its default spreads over what it finds, an integrated card included."""
     listed = _listed(binary)
-    for line in listed:
-        name, _, what = line.partition(":")
+    for name, what in listed.items():
         if name == named if named else card is not None and card.name in what:
-            return name
+            return name, what
     raise RuntimeError(f"llama.cpp does not list {named or (card and card.name)}. "
-                       + ("It lists, and --device takes the name before the colon:\n  " + "\n  ".join(listed) if listed
+                       + ("It lists, and --device takes the name before the colon:\n  " + "\n  ".join(map(": ".join, listed.items())) if listed
                           else "It lists no card: is its driver installed?"))
+
+
+def _device_now(entry: dict) -> str:
+    """llama.cpp's name today for the card the models were installed on. It is
+    a place in a list, `Vulkan1`, and a driver that lists one card more, or an
+    external one unplugged, gives it to another: the integrated one, maybe."""
+    listed = _listed(Path(entry["binary"]))
+    if listed.get(entry["device"]) == entry["card"]:  # first, for a machine with two of the same
+        return entry["device"]
+    for name, card in listed.items():
+        if card == entry["card"]:
+            return name
+    raise RuntimeError(f"llama.cpp does not list {entry['card']}, the card the models were installed on")
 
 
 def _log(kind: str) -> Path:
@@ -273,6 +290,7 @@ def start(kind: str, entry: dict) -> None:
         if ready(entry["port"]) or (kind in _SPAWNED and time.monotonic() - _SPAWNED[kind] < _RESPAWN_S):
             return
         _SPAWNED[kind] = time.monotonic()
+        device = _device_now(entry)
         log = _log(kind)
         log.parent.mkdir(parents=True, exist_ok=True)
         # What the NVIDIA driver compiled, a minute's work, in a folder of this server's own. In ~/.cache/nvidia each
@@ -280,10 +298,11 @@ def start(kind: str, entry: dict) -> None:
         # compiled it all again, and where ~/.cache is missing nothing is saved (both measured 2026-12-13).
         compiled = folder() / "driver-cache" / kind
         compiled.mkdir(parents=True, exist_ok=True)
-        with log.open("wb") as out:
+        # Added to, up to 1 MiB: it may be the log of the other window's server, which is loading and will hold the port
+        with log.open("ab" if log.exists() and log.stat().st_size < 1 << 20 else "wb") as out:
             _PROCESSES[kind] = subprocess.Popen(
                 [entry["binary"], "-m", entry["model"], *MODELS[kind].flags, "--host", "127.0.0.1", "--port", str(entry["port"]),
-                 "--device", entry["device"], "-ngl", "99",
+                 "--device", device, "-ngl", "99",
                  # a server with no chat gains nothing from the prompt cache, 8 GiB of RAM by default
                  "--cache-ram", "0", "--sleep-idle-seconds", str(_SLEEP_AFTER_S)],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
@@ -302,6 +321,10 @@ def _first_answer(kind: str, entry: dict) -> None:
         if gone or time.monotonic() > deadline:
             raise RuntimeError(f"the server did not start; see {_log(kind)}")
         time.sleep(0.1)
+    # The port may be somebody else's: another embedder's vectors are of another space, and nothing in a search would say so
+    said = httpx.get(base_url(entry) + "/models", timeout=10.0, trust_env=False)
+    if Path(entry["model"]).name not in said.text:
+        raise RuntimeError(f"port {entry['port']}, which this model needs, is another program's: stop that one. It answers {said.text[:200]}")
     for body in MODELS[kind].trial:
         httpx.post(base_url(entry) + MODELS[kind].path, json=body, timeout=_FIRST_ANSWER_S,
                    trust_env=False).raise_for_status()
@@ -390,6 +413,9 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
         print("the builds this installs run on Linux x86-64 and on Apple Silicon Macs only: nothing was installed, "
               "search stays as it is")
         return 1
+    if not hasattr(tarfile, "data_filter"):  # what keeps an archive's files inside its folder
+        print("this needs Python 3.11.4 or later, to unpack a download safely: nothing was installed")
+        return 1
     mac = _system()[0] == "darwin"
     if mac and not device:
         device = "MTL0"  # Metal's one card; its memory is the machine's
@@ -428,8 +454,8 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
         binary = _binary()
         if binary is None:
             raise RuntimeError("the llama.cpp archive holds no llama-server")
-        name = _device(binary, card, device)
-        entries = {kind: {"binary": str(binary), "model": str(_path(model.weights)), "device": name, "port": model.port}
+        name, what = _device(binary, card, device)
+        entries = {kind: {"binary": str(binary), "model": str(_path(model.weights)), "device": name, "card": what, "port": model.port}
                    for kind, model in MODELS.items()}
         for kind, entry in entries.items():
             start(kind, entry)

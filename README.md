@@ -415,8 +415,8 @@ No search waits for a server that is still starting. Each session first asks
 both servers once by itself; until they answer, searches go on without them and
 say so. The first time ever, and after a driver update, the card takes a minute or
 two to prepare: measured, 62 s for the embedder and 22 for the reranker. A server
-that does not start, for instance because another program filled the card, is
-tried again a minute later.
+that does not start, for instance because another program filled the card or has
+its port, is tried again a minute later.
 
 ### Turn them off or remove them
 

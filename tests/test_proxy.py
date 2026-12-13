@@ -30,7 +30,7 @@ class _Answers(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:
-        self._say({"status": "ok"})
+        self._say({"data": [{"id": "served.gguf"}]})
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["Content-Length"]))
@@ -66,7 +66,7 @@ def test_the_health_of_an_installed_server(server):
 
 @pytest.mark.parametrize("kind", ["embed", "rerank"])
 def test_the_first_requests_to_an_installed_server(server, kind):
-    models._first_answer(kind, {"port": server.server_port})
+    models._first_answer(kind, {"port": server.server_port, "model": "/models/served.gguf"})
     assert len(server.paths) > 1 and server.proxy.paths == []
 
 
