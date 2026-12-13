@@ -841,8 +841,14 @@ def test_an_index_of_0_13_searched_here_replies_as_a_fresh_build(root, tmp_path,
         assert "error" not in root.build_index(embed=True)
         _as_left_by_an_old_process(root, tmp_path)
     _as_built_by_0_13(tmp_path)
-    assert "lib/annals.md" in orjson.loads((tmp_path / ".idx" / "embed.json").read_bytes())["docs"], "as 0.13.0 left it"
+    older = tmp_path / ".idx" / "embed.json"  # its one name for any model's vectors
+    embeddings._rows_path().rename(older.with_suffix(".q8"))
+    embeddings._meta_path().rename(older)
+    embeddings._CACHE = None
+    before = older.read_bytes()
+    assert "lib/annals.md" in orjson.loads(before)["docs"], "as 0.13.0 left it"
     assert "error" not in root.build_index(embed=True)
+    assert older.read_bytes() == before
     upgraded = [root.search(q) for q in ANNALS_QUERIES]
     shutil.rmtree(tmp_path / ".idx")
     root._section_cache.clear()

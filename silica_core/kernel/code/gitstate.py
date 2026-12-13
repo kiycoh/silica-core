@@ -106,10 +106,11 @@ def is_ignored(root: Path | str, paths: list[Path]) -> set[Path]:
     """
     if not paths:
         return set()
-    stdin = "\n".join(str(p) for p in paths)
+    stdin = "\0".join(str(p) for p in paths)
     try:
         proc = subprocess.run(
-            ["git", "check-ignore", "--stdin"],
+            # -z: without it git writes a name with an accent as "citt\\303\\240" in quotes, and no path matches it
+            ["git", "check-ignore", "--stdin", "-z"],
             cwd=str(root),
             input=stdin,
             capture_output=True,
@@ -122,7 +123,7 @@ def is_ignored(root: Path | str, paths: list[Path]) -> set[Path]:
     # exit 0 = some ignored, 1 = none ignored, >1 = error (treat as none).
     if proc.returncode not in (0, 1):
         return set()
-    return {Path(line) for line in proc.stdout.splitlines() if line.strip()}
+    return {Path(name) for name in proc.stdout.split("\0") if name}
 
 
 def latest_shas(root: Path | str, paths: list[str]) -> dict[str, str]:

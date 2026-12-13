@@ -339,12 +339,13 @@ model that wants a task prefix gets it from `SILICA_EMBEDDING_DOC_PREFIX`
 of the query): nomic-embed-text needs `search_document: ` and
 `search_query: `, potion and qwen3 need neither, and nothing is added
 unless named.
-`silica-core index --embed` builds the vectors (`embed.json` + `embed.q8`
-beside the lexical index, and `embed-<model>-….json` + `.q8` for each further
-model, so that none writes over another's: int8 codes and one scale per section, a quarter
+`silica-core index --embed` builds the vectors (`embed-<model>-….json` + `.q8`
+beside the lexical index, for each model its own, so that none writes over
+another's: int8 codes and one scale per section, a quarter
 of float32, re-embedding only the documents whose stamp changed and
-writing nothing when none did; an `embed.f32` from an older version is
-read and rewritten as `embed.q8` without re-embedding). The leg is the user's call, made at index
+writing nothing when none did. The `embed.json` of 0.15.0 and before, with its
+`embed.q8` or `embed.f32`, is read once for the notes it holds, which are not
+embedded again, and never written: both versions may serve one folder). The leg is the user's call, made at index
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
@@ -357,6 +358,15 @@ local-hybrid`, what the plugin and `silica-core setup` run, with the models of
 when they are already on disk and only have to be loaded, a start's first searches wait for them, 3 s in all),
 `no_vectors` (run `silica-core index --embed`), `consent_required` (the host
 below), `failed` (what the endpoint or the warm-up answered, in `hint`).
+A build that stopped part-way leaves `ready`, with the vectors made until then
+and the reason in `hint`; the server's warm-up tries again after one minute,
+then two, then four.
+
+A section the model answers with a vector that is not numbers (NaN, infinity,
+`null`) gets none and is found by its words. It takes no other section with it.
+`hint` says how many there are and why, `silica-core doctor` too, and the
+build's reply counts them in `embeddings.no_vector`. They are asked again when
+their file changes, or by `silica-core index --embed --rebuild`.
 
 With the leg, the document ranking fuses BM25 with each document's best
 section cosine, and inside the top documents the section ranking fuses BM25

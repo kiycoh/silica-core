@@ -26,8 +26,8 @@ _SERVER = f"""#!{sys.executable}
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 if "--list-devices" in sys.argv:
-    print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)\\n  MTL0: Apple M4 (12124 MiB, 12124 MiB free)")
-    sys.exit()
+    print(os.environ.get("STAND_IN_CARDS") or "Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)\\n  MTL0: Apple M4 (12124 MiB, 12124 MiB free)")
+    sys.exit(os.environ.get("STAND_IN_LISTS_NONE"))
 if os.environ.get("STAND_IN_DIES"):
     sys.exit("no memory left on the card")
 open(os.path.join(os.path.dirname(__file__), "started"), "a").write(json.dumps(sys.argv[1:]) + "\\n")
@@ -37,12 +37,14 @@ class H(BaseHTTPRequestHandler):
     def send(self, body, status=200):
         data = json.dumps(body).encode()
         self.send_response(status); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def do_GET(self): self.send({{}}, 200 if time.time() >= H.loaded_at else 503)
+    def do_GET(self):
+        model = os.environ.get("STAND_IN_SERVES") or os.path.basename(sys.argv[sys.argv.index("-m") + 1])
+        self.send({{"object": "list", "data": [{{"id": model}}]}}, 200 if time.time() >= H.loaded_at else 503)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(H.first_s); H.first_s = 0
         if "--embeddings" in sys.argv:
-            self.send({{"data": [{{"index": i, "embedding": [1.0, 0.0] if "compaction" in x.lower() else [0.0, 1.0]}} for i, x in enumerate(body["input"])]}})
+            self.send({{"data": [{{"index": i, "embedding": [None, None] if os.environ.get("STAND_IN_NULLS") else [1.0, 0.0] if "compaction" in x.lower() else [0.0, 1.0]}} for i, x in enumerate(body["input"])]}})
         else:
             self.send({{"results": [{{"index": i, "relevance_score": float(i)}} for i in range(len(body["documents"]))]}})
     def log_message(self, *a): pass
@@ -259,6 +261,21 @@ def test_a_git_folder_gets_potion_with_a_source_file_and_the_pair_without(machin
     assert CONFIG.index_code, "what the index reads is git's to say, as before"
     assert (CONFIG.embedding_model == embeddings.POTION) is source_file
     assert (CONFIG.embedding_base_url == CONFIG.rerank_base_url == "") is source_file
+
+
+def test_a_source_file_git_ignores_does_not_make_a_folder_one_of_code(tmp_path, monkeypatch):
+    """`uv venv venv` in a folder of documents writes `venv/bin/activate_this.py`, and the folder went to potion."""
+    from silica_core.kernel.vault_manifest import searched_as_code
+
+    root = _git_folder(tmp_path, monkeypatch)
+    for rel in ("paper.md", "venv/bin/activate_this.py", "venv/città/mòdulo.py", "zz/main.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x = 1\n", encoding="utf-8")
+    assert "venv/bin/activate_this.py" in searched_as_code()
+    (root / ".gitignore").write_text("venv/\n", encoding="utf-8")
+    assert "zz/main.py" in searched_as_code()
+    (root / "zz" / "main.py").unlink()
+    assert searched_as_code() is None
 
 
 def _git_folder(tmp_path, monkeypatch) -> Path:
@@ -561,6 +578,112 @@ def test_a_reranker_the_user_named_is_not_replaced_by_an_install(machine, monkey
     assert "SILICA_RERANK_BASE_URL" in capsys.readouterr().out and machine.served == []
 
 
+def test_a_card_is_found_by_its_name_at_every_start(machine, monkeypatch):
+    """`Vulkan1` is a place in a list: a driver that lists one card more, or an external one unplugged, moves the others,
+    and the models went to the integrated card."""
+    assert machine.install(ask=lambda question: True) == 0
+    _stop(machine)
+    monkeypatch.setenv("STAND_IN_CARDS", "  Vulkan0: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)\n"
+                                         "  Vulkan1: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)")
+    _use(machine)
+    _settle(machine)
+    assert [_arg(args, "--device") for args in _started(machine)[2:]] == ["Vulkan0", "Vulkan0"]
+
+
+def test_a_card_that_is_gone_is_named_and_no_other_takes_its_place(machine, monkeypatch):
+    from silica_core import rerank
+
+    assert machine.install(ask=lambda question: True) == 0
+    _stop(machine)
+    monkeypatch.setenv("STAND_IN_CARDS", "  Vulkan1: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)")
+    _use(machine)
+    _settle(machine)
+    with pytest.raises(RuntimeError, match="NVIDIA GeForce RTX 4080 Laptop GPU"):
+        rerank.scores("q", ["a"])
+    assert len(_started(machine)) == 2
+
+
+def test_a_server_of_somebody_elses_on_the_port_is_not_taken_for_ours(machine, monkeypatch):
+    """Any 200 at `/health` was one. A llama-server with another embedder there answers vectors of another space, of a
+    length that may be the same, and every search would rank by noise."""
+    from silica_core import embeddings
+
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    entry = machine.installed()["embed"]
+    with monkeypatch.context() as theirs:
+        theirs.setenv("STAND_IN_SERVES", "another-embedder.gguf")
+        machine.start("embed", entry)
+        while not machine.ready(entry["port"]):
+            time.sleep(0.02)
+    _use(machine)
+    _settle(machine)
+    with pytest.raises(RuntimeError, match="another-embedder.gguf"):
+        embeddings.embed_texts(["compaction"])
+
+
+def test_a_second_window_does_not_empty_the_log_a_server_is_writing(machine):
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    machine._log("embed").write_text("what the server up there says\n", encoding="utf-8")
+    machine.start("embed", machine.installed()["embed"])
+    assert machine._log("embed").read_text(encoding="utf-8").startswith("what the server up there says\n")
+    _stop(machine)
+    machine._log("embed").write_bytes(b"x" * ((1 << 20) + 1))
+    machine.start("embed", machine.installed()["embed"])
+    assert machine._log("embed").stat().st_size < 1 << 20, "nor does it grow for ever"
+
+
+def test_a_runtime_without_its_server_is_unpacked_again(machine):
+    """The folder was there and not empty, so every install after failed on moving the new one into its place."""
+    assert machine.install(ask=lambda question: True) == 0
+    _stop(machine)
+    Path(machine.installed()["embed"]["binary"]).unlink()
+    assert machine.install(ask=lambda question: True) == 0
+
+
+def test_a_python_whose_tarfile_has_no_filter_is_refused_before_any_download(machine, monkeypatch, capsys):
+    """3.11.0 to 3.11.3: `extractall(filter=)` raised a TypeError at the end of 300 MB, a traceback for the user."""
+    monkeypatch.delattr(tarfile, "data_filter")
+    assert machine.install(ask=lambda question: pytest.fail("asked")) == 1
+    assert "3.11.4" in capsys.readouterr().out and machine.served == []
+
+
+def test_an_embedder_that_answers_no_numbers_is_not_installed(machine, monkeypatch, capsys):
+    monkeypatch.setenv("STAND_IN_NULLS", "1")
+    assert machine.install(ask=lambda question: True) == 1
+    assert "not numbers" in capsys.readouterr().out and machine.installed() is None
+
+
+def test_a_runtime_that_does_not_run_says_why(machine, monkeypatch, capsys):
+    """Its exit code was ignored, and the message blamed a missing driver."""
+    monkeypatch.setenv("STAND_IN_LISTS_NONE", "libvulkan.so.1: cannot open shared object file")
+    assert machine.install(ask=lambda question: True) == 1
+    assert "libvulkan.so.1" in capsys.readouterr().out
+
+
+def test_an_embedder_that_hangs_leaves_the_search_to_the_words_within_its_wait(machine, folder_of_notes, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.ui.mcp import configure_retrieval
+
+    machine.install(ask=lambda question: True)
+    configure_retrieval("local-hybrid").join(30)
+    _settle(machine)
+    _stop(machine)
+    monkeypatch.setattr(embeddings, "_QUESTION_WAIT_S", 0.3)
+    with monkeypatch.context() as slow:
+        slow.setenv("STAND_IN_FIRST_S", "5")
+        entry = machine.installed()["embed"]
+        machine.start("embed", entry)
+        while not machine.ready(entry["port"]):
+            time.sleep(0.02)
+    started = time.monotonic()
+    reply = folder_of_notes.silica_search("how does compaction work")
+    assert time.monotonic() - started < 4
+    assert reply["dense"]["state"] == "failed" and "timed out" in reply["dense"]["hint"]
+    assert reply["hits"][0]["path"] == "lsm.md"
+
+
 def test_an_unpacking_that_stopped_halfway_is_not_an_installation(machine, monkeypatch):
     real = tarfile.TarFile.extractall
 
@@ -663,6 +786,4 @@ def test_the_pinned_build_unpacks_and_lists_its_cards_here(tmp_path, monkeypatch
     monkeypatch.setattr(paths, "_SILICA_HOME", tmp_path)
     models.folder().mkdir()
     models._unpack()
-    said = models._listed(models._binary())
-    print(said)
-    assert isinstance(said, list)
+    print(models._listed(models._binary()))  # it raises when the server does not run; a CI machine may have no card to list

@@ -80,6 +80,9 @@ def check_embeddings(config: Any) -> CheckResult:
     if host:
         return CheckResult("embeddings", "warn", f"{where}, {n} section vectors; {host} is not on this machine and was never allowed",
                            "run `silica-core index --embed --allow-remote` once, or point at a local endpoint")
+    if without := embeddings.no_vector_hint():
+        return CheckResult("embeddings", "warn", f"{where}, {n} section vectors; {without}",
+                           "serve the model in another precision, then run `silica-core index --embed --rebuild`")
     return CheckResult("embeddings", "ok" if n else "warn", f"{where}, {n} section vectors", "" if n else "run `silica-core index --embed`")
 
 

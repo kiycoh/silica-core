@@ -290,7 +290,8 @@ This is what the Claude Code plugin and every entry `silica-core setup` writes d
 Without the models, the first search of a session in a folder of documents says
 in its `dense` field that it ranked by words alone, and which command adds them.
 
-A folder counts as code when it is under git and holds at least one source file.
+A folder counts as code when it is under git and holds at least one source file
+that git does not ignore: the `venv/` of a folder of documents does not make it one.
 Notes and PDFs kept under git are documents, and so are configuration, data and
 web pages (`.json`, `.yaml`, `.toml`, `.ini`, `.cfg`, `.html`, `.css`). What
 `.silicaignore` names, hidden folders and dependencies such as `node_modules` are
@@ -340,6 +341,10 @@ under git included:
 In every folder where a search uses vectors, those of PDFs are made once more, in
 the first session after the update: they are now stored by page number, so that
 silica-agent and the plugin, which read a PDF's text differently, can share them.
+The vectors of notes are taken over as they are. The old files, `embed.json` and
+`embed.q8` (or `embed.f32`) in the folder's index under `~/.silica/index/`, stay on
+disk, 17 to 34 MB for 32,000 sections by the model: an older version that opens the same folder still
+uses them. When none does, they can be deleted by hand. Nothing here deletes them.
 
 ### When a folder changes kind
 
@@ -348,9 +353,9 @@ folder of code, changes the folder's model at the next session. That session
 makes the new model's vectors if they are not there yet, and its first search says
 so in the `dense` field, naming the source file when there is one. Nothing is
 deleted: each model's vectors have files
-of their own in the folder's index, under `~/.silica/index/` (`embed.json` and
-`embed.q8` for the first, `embed-<model>-….json` and `.q8` for the others), so
-going back embeds only what changed in between. The words index is not touched.
+of their own in the folder's index, under `~/.silica/index/`
+(`embed-<model>-….json` and `.q8`), so going back embeds only what changed in
+between. The words index is not touched.
 
 ### Install them
 
@@ -410,8 +415,8 @@ No search waits for a server that is still starting. Each session first asks
 both servers once by itself; until they answer, searches go on without them and
 say so. The first time ever, and after a driver update, the card takes a minute or
 two to prepare: measured, 62 s for the embedder and 22 for the reranker. A server
-that does not start, for instance because another program filled the card, is
-tried again a minute later.
+that does not start, for instance because another program filled the card or has
+its port, is tried again a minute later.
 
 ### Turn them off or remove them
 

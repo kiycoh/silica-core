@@ -24,6 +24,7 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from fnmatch import fnmatch
+from itertools import islice
 from pathlib import Path
 
 from silica_core.config import CONFIG, SILICA_HOME
@@ -704,7 +705,20 @@ def first_source_file(root: str | Path) -> str | None:
     repository of documents and code is searched as code (the owner's ruling,
     2026-12-13). Config and data files are no sign of it: of six folders of
     notes looked at, two held silica-agent's own provenance.json and one a
-    desktop.ini. It walks past what the index's own walk skips."""
+    desktop.ini. It walks past what the index's own walk skips, and past what git
+    ignores, which the index reads: private notes live in such a folder, and the
+    code there is nobody's work, the `venv/` of a folder of documents."""
+    from silica_core.kernel.code.gitstate import is_ignored
+
+    sources = _source_files(root)
+    found = list(islice(sources, 1))
+    if ignored := is_ignored(root, [Path(rel) for rel in found]):  # one question for all the rest: a venv holds thousands
+        found = list(sources)
+        ignored = is_ignored(root, [Path(rel) for rel in found])
+    return next((rel for rel in found if Path(rel) not in ignored), None)
+
+
+def _source_files(root: str | Path) -> Iterator[str]:
     from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, is_source
 
     skip = ignore_path_matcher(root)
@@ -718,10 +732,9 @@ def first_source_file(root: str | Path) -> str | None:
                 continue
             try:
                 if os.path.getsize(os.path.join(here, name)) <= CODE_MAX_BYTES:
-                    return rel
+                    yield rel
             except OSError:  # gone between the listing and the stat, or a link to nothing: not a file to search
                 continue
-    return None
 
 
 def resolve_repo_root(vault: str | Path) -> tuple[Path | None, str | None]:
