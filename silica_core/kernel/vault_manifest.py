@@ -51,6 +51,7 @@ class VaultManifest:
     # widen it. None ⇒ declared but unresolvable; the activation seam refuses the
     # vault instead of silently writing everywhere.
     write_dir: str | None = ""
+    sources_declared: bool = False  # in vault.yaml, not worked out from git
 
 
 # There is deliberately no function mapping a directory to "the vault it really
@@ -130,8 +131,9 @@ def load_manifest(vault: str | Path) -> VaultManifest:
         return defaults
 
     sources = raw.get("sources")
+    declared = False
     if isinstance(sources, list) and sources and all(isinstance(s, str) for s in sources):
-        src = tuple(sources)
+        src, declared = tuple(sources), True
     else:
         if sources is not None:
             logger.warning("vault.yaml: `sources` must be a non-empty string list — using defaults")
@@ -154,6 +156,7 @@ def load_manifest(vault: str | Path) -> VaultManifest:
         sources=src,
         cooccurrence_lang=lang if isinstance(lang, str) and lang else None,
         write_dir=write_dir,
+        sources_declared=declared,
     )
 
 
@@ -294,6 +297,26 @@ def in_write_dir(rel_path: str) -> str:
     if not write_dir or not rel or within(rel, write_dir):
         return rel
     return f"{write_dir}/{rel}"
+
+
+def searched_as_code() -> str | None:
+    """Why the active folder is searched with the model for code and not with
+    the one for documents, or None when it is not (embeddings.set_retrieval).
+
+    What somebody declared is the answer, in vault.yaml or SILICA_INDEX_CODE.
+    Else git turns the code lane on, so that no file of a repository is left
+    out, and a source file in the folder makes it one of code: notes are kept
+    under git too."""
+    from silica_core.config import CONFIG
+
+    if not CONFIG.index_code:
+        return None
+    if os.getenv("SILICA_INDEX_CODE") is not None:
+        return "SILICA_INDEX_CODE is set"
+    if get_active_manifest().sources_declared:
+        return "its vault.yaml names `code` in `sources`"
+    found = paths.first_source_file(CONFIG.vault_path) if CONFIG.vault_path else None
+    return f"it holds source code, {found}" if found else None
 
 
 def apply_manifest_to_config() -> None:

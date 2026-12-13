@@ -165,7 +165,7 @@ def test_prefixes_reach_the_embedder_on_both_sides(root, monkeypatch):
     monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
     # and until then, a store built under another model or prefix is not served
-    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "search_document: ")
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "passage: ")
     assert root.search("car")["dense"] == {"state": "no_vectors", "hint": "run `silica-core index --embed`"}
     monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
     monkeypatch.setattr(CONFIG, "embedding_model", "other")
@@ -344,6 +344,44 @@ def test_vectors_of_pdf_pages_cut_in_the_wrong_place_are_not_served_and_are_made
     assert embeddings.build([*units, ("book.pdf", 1.0, secs)])["embedded"] == 0
 
 
+def test_two_programs_that_read_a_pdf_differently_share_its_vectors(root, tmp_path, monkeypatch):
+    """The vectors were named by where a page starts in the text, and silica-agent reads a PDF's text with a reader of its
+    own: of the 18,167 pages of a vault it had embedded, the plugin found 390 by meaning (2026-12-13)."""
+    from tests.doc_factory import pdf_bytes
+
+    class Wordier:
+        name = "wordier/1"
+
+        def __call__(self, full):
+            return ["compaction merges memtable runs, and says so at greater length", "An automobile has an engine and wheels."]
+
+    (tmp_path / "a.md").unlink()
+    (tmp_path / "book.pdf").write_bytes(pdf_bytes(["compaction merges memtable runs", "An automobile has an engine and wheels."]))
+    monkeypatch.setattr(root, "_PDF_READER", None)
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
+    first = root.search("car")["hits"][0]
+    assert (first["path"], first["section"]) == ("book.pdf", "p. 2") and first["dense"] > 0.5
+
+    monkeypatch.setattr(root, "_PDF_READER", Wordier())
+    root._section_cache.clear()
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
+    other = root.search("car")["hits"][0]
+    assert (other["path"], other["section"], other.get("dense")) == ("book.pdf", "p. 2", first["dense"])
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity"])
+def test_a_vector_that_is_not_numbers_is_refused(value):
+    """EmbeddingGemma 2 served by PyTorch in float16 answered NaN for 1,274 of 24,989 sections. They went into the store,
+    and the cosines they gave put every search out of order: MRR 0.71 instead of 0.87, and not a word about it (2026-12-13)."""
+    import httpx
+
+    from silica_core import embeddings
+    reply = '{"data": [{"index": 0, "embedding": [0.5, 0.5]}, {"index": 1, "embedding": [0.5, %s]}]}' % value
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=reply))) as client:
+        with pytest.raises(ValueError, match="1 text of 2"):
+            embeddings._post(client, "http://localhost:9/v1", ["a", "b"])
+
+
 def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
     """llama-server answers `/embeddings` with a bare list and `/v1/embeddings`
     with the shape asked for; the error said `list indices must be integers`."""
@@ -358,3 +396,91 @@ def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
         200, json=[{"index": 0, "embedding": [[0.1, 0.2]]}], request=httpx.Request("POST", url)))
     with pytest.raises(ValueError, match="SILICA_EMBEDDING_BASE_URL.*/v1"):
         embeddings.embed_texts(["x"])
+
+
+def test_a_text_too_long_for_the_server_goes_by_its_beginning_and_takes_nobody_with_it(root, monkeypatch):
+    """llama-server answers 500 to the whole request for one text past its batch: 6,000 characters of hex are 5,301
+    tokens, of Chinese taken at random 12,497 (2026-12-13)."""
+    import httpx
+
+    from silica_core import embeddings
+    monkeypatch.undo()
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "http://127.0.0.1:9/v1")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+
+    def post(self, url, json):
+        request = httpx.Request("POST", url)
+        if any(len(text) > 100 for text in json["input"]):
+            return httpx.Response(500, request=request, json={"error": {"code": 500, "message": (
+                "input (5301 tokens) is too large to process. increase the physical batch size (current batch size: 4096)")}})
+        return httpx.Response(200, request=request, json={"data": [
+            {"index": i, "embedding": [float(len(text))]} for i, text in enumerate(json["input"])]})
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    assert embeddings.embed_texts(["short", "x" * 300, "also short"]) == [[5.0], [75.0], [10.0]]
+
+
+def test_each_model_keeps_its_own_vectors_beside_the_others(root, tmp_path, monkeypatch):
+    """One file held whichever model came last: the plugin opened on a vault of silica-agent's wrote over the 32,451
+    vectors of the app's, which then made them again (found 2026-12-13)."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    root.build_index(embed=True)
+    first = (tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()
+    monkeypatch.setattr(CONFIG, "embedding_model", "vendor/another model")
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
+    assert ((tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()) == first
+    assert embeddings.load()[0]["model"] == "vendor/another model" and embeddings.other_models() == ["fake"]
+
+    # back to the first: only what changed meanwhile is embedded
+    (tmp_path / "a.md").write_text("# A\n\n## Alpha\n\nthe automobile drives on the road again\n", encoding="utf-8")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+    assert root.build_index(embed=True)["embeddings"]["embedded"] < 4
+    assert embeddings.other_models() == ["vendor/another model"]
+
+
+def test_the_apps_own_embeddings_are_not_taken_for_a_models_vectors(root, tmp_path):
+    """silica-agent keeps its notes' vectors in `embeddings.json` of the same folder."""
+    from silica_core import embeddings
+
+    root.build_index(embed=True)
+    theirs = tmp_path / ".idx" / "embeddings.json"
+    theirs.write_text('{"model": "theirs", "docs": {"a.md": {"offsets": [99]}}}', encoding="utf-8")
+    before = theirs.read_bytes()
+    assert embeddings.other_models() == []
+    embeddings.forget({"a.md"}, lambda rel: [0])
+    assert theirs.read_bytes() == before
+
+
+def test_another_document_prefix_is_another_store(root, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "title: none | text: ")
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
+    assert embeddings.load() is not None and root.build_index(embed=True)["embeddings"]["embedded"] == 0
+
+
+def test_a_note_cut_elsewhere_is_forgotten_by_every_models_vectors(root, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_model", "another")
+    root.build_index(embed=True)
+    embeddings.forget({"a.md"}, lambda rel: [999])
+    for model in ("another", "fake"):
+        monkeypatch.setattr(CONFIG, "embedding_model", model)
+        assert "a.md" not in embeddings.load()[0]["docs"], model
+
+
+def test_the_engines_stamp_follows_the_vectors_in_use(root, tmp_path, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_model", "another")
+    assert embeddings.stamp() == 0
+    root.build_index(embed=True)
+    assert embeddings.stamp() == embeddings._meta_path().stat().st_mtime_ns and embeddings._meta_path().name != "embed.json"

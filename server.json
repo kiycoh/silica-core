@@ -40,7 +40,7 @@
           "type": "named",
           "name": "--retrieval",
           "value": "local-hybrid",
-          "description": "A static model in the server process, index and vectors built in the background at start; search is lexical until they land. `lexical` is the light server.",
+          "description": "Index and vectors built in the background at start, search lexical until they land: with the models of `silica-core models install` in a folder of documents, or by words alone without them, and with a static model where code is indexed. `lexical` is the light server.",
           "isRequired": false
         }
       ],

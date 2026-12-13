@@ -695,6 +695,32 @@ def looks_like_code(root, sample_max: int = 400) -> bool:
     return code > prose
 
 
+def first_source_file(root: str | Path) -> str | None:
+    """The first source file under `root`, root-relative, that the code lane
+    would read, or None. Presence and not `looks_like_code`'s majority: a
+    repository of documents and code is searched as code (the owner's ruling,
+    2026-12-13). Config and data files are no sign of it: of six folders of
+    notes looked at, two held silica-agent's own provenance.json and one a
+    desktop.ini. It walks past what the index's own walk skips."""
+    from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, is_source
+
+    skip = ignore_path_matcher(root)
+    for here, dirs, files in os.walk(root):
+        inside = os.path.relpath(here, root).replace(os.sep, "/")
+        prefix = "" if inside == "." else inside + "/"
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not skip(prefix + d))
+        for name in sorted(files):
+            rel = prefix + name
+            if name.startswith(".") or not is_source(rel) or skip(rel):
+                continue
+            try:
+                if os.path.getsize(os.path.join(here, name)) <= CODE_MAX_BYTES:
+                    return rel
+            except OSError:  # gone between the listing and the stat, or a link to nothing: not a file to search
+                continue
+    return None
+
+
 def resolve_repo_root(vault: str | Path) -> tuple[Path | None, str | None]:
     """Code-lane repo root for `vault`, validating the vault⊂repo invariant (ADR-0019).
 

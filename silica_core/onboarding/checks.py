@@ -7,6 +7,7 @@ detail, hint) with status ok | warn | fail."""
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -82,17 +83,23 @@ def check_embeddings(config: Any) -> CheckResult:
     return CheckResult("embeddings", "ok" if n else "warn", f"{where}, {n} section vectors", "" if n else "run `silica-core index --embed`")
 
 
-def check_reranker(config: Any) -> CheckResult:
+def check_models(config: Any) -> CheckResult:
     from silica_core import models
-    entry = models.installed()
-    if own := config.rerank_base_url.strip():
-        if entry is None or own != models.base_url(entry):
-            return CheckResult("reranker", "ok", f"{config.rerank_model} @ {own}")
-    if entry is None:
-        return CheckResult("reranker", "ok", "off; `silica-core models install` adds one on a machine with an NVIDIA GPU")
-    if models.ready(entry["port"]):
-        return CheckResult("reranker", "ok", f"{models.RERANKER.what}: installed, answering on port {entry['port']}")
-    return CheckResult("reranker", "ok", f"{models.RERANKER.what}: installed, not running; the plugin starts it")
+    entries = models.installed()
+    if (own := config.rerank_base_url.strip()) and not models.is_ours(own):
+        return CheckResult("models", "ok", f"{config.rerank_model} @ {own}, the reranker SILICA_RERANK_BASE_URL names")
+    if entries is None:
+        return CheckResult("models", "ok", "off; `silica-core models install` adds an embedder and a reranker on a machine with "
+                                           "an NVIDIA GPU, or on an Apple Silicon Mac")
+    states = [f"{models.MODELS[kind].weights.what}, " + (f"running on port {entry['port']}" if models.ready(entry["port"])
+              else "not running") for kind, entry in entries.items()]
+    from silica_core.kernel.vault_manifest import searched_as_code
+    why = searched_as_code()
+    # A set SILICA_INDEX_CODE is read before vault.yaml, so there the advice would do nothing.
+    advice = "" if os.getenv("SILICA_INDEX_CODE") is not None else ". `sources: [prose]` in its vault.yaml says it holds documents"
+    where = (f"Not used in this folder, which is searched as code: {why}{advice}" if why
+             else "The plugin starts them and uses them in this folder")
+    return CheckResult("models", "ok", "; ".join(states) + f". {where}")
 
 
 def check_model(config: Any) -> CheckResult:
@@ -104,7 +111,7 @@ def check_model(config: Any) -> CheckResult:
                        "" if (key or "localhost" in base) else "no API key found for this provider")
 
 
-CHECKS = (check_root, check_index, check_embeddings, check_reranker, check_model, check_extras, check_converters, check_quarantine)
+CHECKS = (check_root, check_index, check_embeddings, check_models, check_model, check_extras, check_converters, check_quarantine)
 
 
 def run_checks(config: Any) -> list[CheckResult]:

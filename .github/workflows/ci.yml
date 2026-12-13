@@ -128,6 +128,18 @@ jobs:
           silica-core search compaction -k 1 | tee out.json
           grep -q notes.md out.json
 
+      # `silica-core models install` on a Mac, which nobody here has: the command
+      # with a stand-in for the server, then llama.cpp's real build downloaded,
+      # checked, unpacked and asked for its cards (17 MB). The runner has no GPU
+      # of its own, so no model is loaded and nothing here says it works on one.
+      - name: The models' installer on a Mac
+        if: runner.os == 'macOS'
+        env:
+          SILICA_TEST_REAL_RUNTIME: "1"
+        run: |
+          uv pip install "$(ls dist/*.whl)[mcp,dense,dev]"
+          python -m pytest -q -rA tests/test_models_install.py
+
       # Raw JSON-RPC over a pipe, the same way tests/test_mcp_surface.py drives
       # the server: no client library, and exactly what every harness does.
       - name: MCP stdio

@@ -14,7 +14,8 @@ prints the block without writing, `--config PATH` writes somewhere else,
 
 The block it writes launches `uvx --from 'silica-core[mcp,dense]' silica-core mcp
 --retrieval local-hybrid`, the same server the Claude Code plugin runs: hybrid
-search once the model and the vectors are there, lexical meanwhile, lexical
+search with the models of `silica-core models install` in a folder of documents, or by words alone without them,
+and with a static model where code is indexed; lexical until the vectors are there, and lexical
 with `dense: failed` if the model never arrives. For the light server, edit the
 written block to `--retrieval lexical` (`silica-core mcp` on its own is lexical).
 
@@ -110,7 +111,7 @@ silica-core import papers/lsm-trees.pdf   # writes papers/lsm-trees.md beside th
 silica-core write-note notes/decision.md --body-file - < decision.md
 silica-core code-pack src/search/index.py --budget 12000
 silica-core mcp --extended                # also serve the wikilink tools
-silica-core mcp --retrieval local-hybrid  # potion in-process, index and vectors warmed up at start (what the plugin and `silica-core setup` run; needs [dense])
+silica-core mcp --retrieval local-hybrid  # the models on this machine, index and vectors warmed up at start (what the plugin and `silica-core setup` run; needs [dense])
 ```
 
 The dense leg from an endpoint instead of the in-process model, here ollama

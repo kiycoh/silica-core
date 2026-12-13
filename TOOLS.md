@@ -317,16 +317,20 @@ of the query): nomic-embed-text needs `search_document: ` and
 `search_query: `, potion and qwen3 need neither, and nothing is added
 unless named.
 `silica-core index --embed` builds the vectors (`embed.json` + `embed.q8`
-beside the lexical index: int8 codes and one scale per section, a quarter
+beside the lexical index, and `embed-<model>-….json` + `.q8` for each further
+model, so that none writes over another's: int8 codes and one scale per section, a quarter
 of float32, re-embedding only the documents whose stamp changed and
 writing nothing when none did; an `embed.f32` from an older version is
 read and rewritten as `embed.q8` without re-embedding). The leg is the user's call, made at index
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
-run while the search stayed lexical: `off` (no embedder named),
+run while the search stayed lexical: `off` (no embedder named, or, under
+`--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
+says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval
-local-hybrid`, what the plugin and `silica-core setup` run, potion in-process, lexical meanwhile;
+local-hybrid`, what the plugin and `silica-core setup` run, with the models of
+`silica-core models install` in a folder of documents and potion in-process where code is indexed, lexical meanwhile;
 when they are already on disk and only have to be loaded, a start's first searches wait for them, 3 s in all),
 `no_vectors` (run `silica-core index --embed`), `consent_required` (the host
 below), `failed` (what the endpoint or the warm-up answered, in `hint`).

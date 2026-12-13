@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
-"""`silica-core mcp --retrieval local-hybrid`: potion in-process, the index and its
-vectors built in the background at start, lexical search meanwhile."""
+"""`silica-core mcp --retrieval local-hybrid`: a model on this machine (here a static
+one, in-process), the index and its vectors built in the background at start,
+lexical search meanwhile. The GPU's models are tests/test_models_install.py's."""
 import threading
 import time
 
@@ -32,14 +33,18 @@ def root(tmp_path, monkeypatch):
     return core
 
 
-def test_local_hybrid_binds_potion_and_drops_the_endpoint(monkeypatch):
+@pytest.mark.parametrize("code", [True, False])
+def test_local_hybrid_drops_the_endpoint_and_binds_potion_on_code_alone(monkeypatch, code):
     from silica_core import embeddings
     from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "index_code", code)
+    monkeypatch.setenv("SILICA_INDEX_CODE", str(int(code)))
     monkeypatch.setattr(CONFIG, "embedding_base_url", "http://localhost:11434/v1")
     monkeypatch.setattr(CONFIG, "embedding_model", "nomic-embed-text")
+    monkeypatch.setattr(CONFIG, "embedding_api_key", "the key of that endpoint")
     embeddings.set_retrieval("local-hybrid")
-    assert CONFIG.embedding_model == embeddings.POTION and CONFIG.embedding_base_url == ""
-    assert embeddings.enabled() and embeddings.remote_host() is None
+    assert CONFIG.embedding_model == (embeddings.POTION if code else "") and CONFIG.embedding_base_url == ""
+    assert embeddings.enabled() is code and embeddings.remote_host() is None and CONFIG.embedding_api_key == ""
     assert embeddings.warmup_state() == {"retrieval": "local-hybrid", "state": "off"}
 
 
