@@ -316,12 +316,13 @@ model that wants a task prefix gets it from `SILICA_EMBEDDING_DOC_PREFIX`
 of the query): nomic-embed-text needs `search_document: ` and
 `search_query: `, potion and qwen3 need neither, and nothing is added
 unless named.
-`silica-core index --embed` builds the vectors (`embed.json` + `embed.q8`
-beside the lexical index, and `embed-<model>-….json` + `.q8` for each further
-model, so that none writes over another's: int8 codes and one scale per section, a quarter
+`silica-core index --embed` builds the vectors (`embed-<model>-….json` + `.q8`
+beside the lexical index, for each model its own, so that none writes over
+another's: int8 codes and one scale per section, a quarter
 of float32, re-embedding only the documents whose stamp changed and
-writing nothing when none did; an `embed.f32` from an older version is
-read and rewritten as `embed.q8` without re-embedding). The leg is the user's call, made at index
+writing nothing when none did. The `embed.json` of 0.15.0 and before, with its
+`embed.q8` or `embed.f32`, is read once for the notes it holds, which are not
+embedded again, and never written: both versions may serve one folder). The leg is the user's call, made at index
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not

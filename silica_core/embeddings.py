@@ -396,18 +396,33 @@ def _unit(vec: list[float]) -> array:
 # the store
 # ---------------------------------------------------------------------------
 
+def _mine() -> tuple[str, str]:
+    """Whose vectors are in use: the model and the prefix it wants before a section."""
+    return CONFIG.embedding_model or "", CONFIG.embedding_doc_prefix or ""
+
+
+def _path_of(owner: tuple[str, str]) -> Path:
+    """The map of one model's vectors, which none but it writes. One file for
+    whichever came last made two programs on a folder, or two models in turn,
+    write over each other's: the 32,451 vectors of a vault of silica-agent's, 20
+    minutes of its GPU, went the first time the plugin opened it (found 2026-12-13)."""
+    name = _OTHER_THAN_A_NAME.sub("-", owner[0].rsplit("/", 1)[-1])[:40]
+    return _paths.index_dir() / f"embed-{name}-{hashlib.sha256(repr(owner).encode()).hexdigest()[:8]}.json"
+
+
+def _older_path() -> Path:
+    """The one map of 0.15.0 and before, of whichever model came last. Read
+    until this model has a file of its own, and never written, renamed or deleted:
+    a program of that version may be on the same folder, and names a PDF's pages
+    otherwise. While both wrote it, each made every page again after the other,
+    20 of 20 at every turn (2026-12-13)."""
+    return _paths.index_dir() / "embed.json"
+
+
 def _meta_path() -> Path:
-    """The map of this model's vectors, under this document prefix. `embed.json`
-    when that is its own or is free to take, the one name there was until 0.15.0
-    and the one an older server on this folder still reads; else a name of the
-    model's own. One file for whichever model came last made each of two
-    programs on a folder, or of two models in turn, write over the other's work:
-    the 32,451 vectors of a vault of silica-agent's, 20 minutes of its GPU, went
-    the first time the plugin opened it (found 2026-12-13)."""
-    shared, mine = _paths.index_dir() / "embed.json", (CONFIG.embedding_model or "", CONFIG.embedding_doc_prefix or "")
-    name = _OTHER_THAN_A_NAME.sub("-", mine[0].rsplit("/", 1)[-1])[:40]
-    own = shared.with_name(f"embed-{name}-{hashlib.sha256(repr(mine).encode()).hexdigest()[:8]}.json")
-    return own if own.exists() or _owner(shared) not in (None, mine) else shared
+    """The map in use: this model's own, or the older one while only that holds its vectors."""
+    own, older = _path_of(_mine()), _older_path()
+    return older if not own.exists() and _owner(older) == _mine() else own
 
 
 def _owner(meta_path: Path) -> tuple[str, str] | None:
@@ -435,30 +450,20 @@ def stamp() -> int:
 
 
 def _maps() -> list[Path]:
-    """Every model's map in the index. Not `embed*.json`: silica-agent keeps its notes' vectors in `embeddings.json`
+    """Every model's own map in the index. Not `embed*.json`: silica-agent keeps its notes' vectors in `embeddings.json`
     of the same folder, 15 MB on a vault of 3,499 documents, and they are not this store's to read or to change."""
-    folder = _paths.index_dir()
-    return [folder / "embed.json", *sorted(folder.glob("embed-*.json"))]
+    return sorted(_paths.index_dir().glob("embed-*.json"))
 
 
 def other_models() -> list[str]:
     """The models whose vectors are beside this one's in the index."""
-    mine = _meta_path()
-    owners = [_owner(path) for path in _maps() if path != mine]
-    return [model for model, _prefix in filter(None, owners)]
+    owners = filter(None, map(_owner, (_older_path(), *_maps())))
+    return list(dict.fromkeys(owner[0] for owner in owners if owner != _mine()))
 
 
 def _rows_path() -> Path:
     """One float32 scale per row, then every row's int8 codes."""
     return _meta_path().with_suffix(".q8")
-
-
-def _legacy_rows_path() -> Path:
-    """float32 rows, the format until 2026-10-27: still read, and written
-    back as `embed.q8` by the next build without re-embedding anything.
-    Until then each process converts them on load: 0.55 s with numpy, 7.8 s
-    without, at 55,576 x 512 (measured 2026-10-27)."""
-    return _meta_path().with_suffix(".f32")
 
 
 def _map(path: Path) -> memoryview:
@@ -504,6 +509,10 @@ def _quantize(vecs: Sequence[Sequence[float]]) -> tuple[array, bytes]:
 
 
 def _from_float32(raw: memoryview, n: int, dim: int) -> _Rows:
+    """The rows of `embed.f32`, the format until 2026-10-27: the next build writes
+    them as int8 in this model's own file without re-embedding anything. Until
+    then each process converts them on load: 0.55 s with numpy, 7.8 s without, at
+    55,576 x 512 (measured 2026-10-27)."""
     floats = raw.cast("f")
     scales, codes = _quantize([floats[i * dim:(i + 1) * dim] for i in range(n)])
     return _Rows(memoryview(scales), memoryview(codes).cast("b"), dim)
@@ -514,7 +523,8 @@ def _from_float32(raw: memoryview, n: int, dim: int) -> _Rows:
 # ends, so each vector holds text from further on: on five books 1,170 pages of
 # 1,421 shared under half their words with what was embedded (2026-12-13).
 # 1, 0.15.0's, named a page by where it starts in one reader's text; 2 by its
-# number (core._vector_name has the why).
+# number (core._vector_name has the why). A third naming needs new file names too
+# (`_path_of`), or two versions on a folder make every page again at each turn.
 _PDF_PAGES = 2
 
 
@@ -544,8 +554,9 @@ def no_vector_hint() -> str:
 
 
 def load() -> tuple[dict, _Rows] | None:
-    """(meta, rows) or None when nothing is embedded yet. Cached across calls
-    while the map is unchanged: the rows are megabytes."""
+    """(meta, rows) or None when nothing is embedded yet with this model and
+    under this document prefix. Cached across calls while the map is unchanged:
+    the rows are megabytes."""
     global _CACHE
     path = _meta_path()
     try:
@@ -553,35 +564,34 @@ def load() -> tuple[dict, _Rows] | None:
     except OSError:
         return None
     stamp = (str(path), st.st_mtime_ns, st.st_size)
-    if _CACHE is not None and _CACHE[0] == stamp:
-        return _current(_CACHE[1], _CACHE[2])
+    if _CACHE is None or _CACHE[0] != stamp:
+        if (read := _read(path)) is None:
+            return None
+        _CACHE = (stamp, *read)
+    return _CACHE[1], _CACHE[2]
+
+
+def _read(path: Path) -> tuple[dict, _Rows] | None:
+    """The map at `path` without the documents whose vectors cannot be used, and
+    its rows; None when it is missing, broken, or of rows that are not its own."""
     try:
         meta = _without_misplaced_pdfs(orjson.loads(path.read_bytes()))
         n, dim = int(meta.get("rows", 0)), int(meta.get("dim", 0))
         rows: _Rows | None = None
         if meta.get("codes") == "int8":
-            raw = _map(_rows_path())
+            raw = _map(path.with_suffix(".q8"))
             if len(raw) == n * (4 + dim):
                 rows = _Rows(raw[:4 * n].cast("f"), raw[4 * n:].cast("b"), dim)
         else:
-            raw = _map(_legacy_rows_path())
+            raw = _map(path.with_suffix(".f32"))
             if len(raw) == 4 * n * dim:
                 rows = _from_float32(raw, n, dim)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
-    if meta.get("unit") != "section" or rows is None or not (meta := _without_rows_that_are_not_numbers(meta, rows)).get("docs"):
+    if meta.get("unit") != "section" or rows is None:
         return None
-    _CACHE = (stamp, meta, rows)
-    return _current(meta, rows)
-
-
-def _current(meta: dict, rows: _Rows) -> tuple[dict, _Rows] | None:
-    """The store, or None when it was embedded by another model or under
-    another document prefix: those vectors describe other text, and serving
-    them beside this query's would rank noise (`silica-core index --embed` rebuilds)."""
-    if meta.get("model") != CONFIG.embedding_model or meta.get("doc_prefix", "") != CONFIG.embedding_doc_prefix:
-        return None
-    return meta, rows
+    meta = _without_rows_that_are_not_numbers(meta, rows)
+    return (meta, rows) if meta.get("docs") else None
 
 
 Sections = list[tuple[int, str]]
@@ -625,7 +635,7 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
     # Nothing to embed and nothing gone leaves the store on disk the one this
     # build would write: every refresh a search makes lands there, and each
     # one rewrote the whole file (108 MB of float32 for silica-internal).
-    dirty = not loaded or len(keep) != len(meta["docs"]) or meta.get("codes") != "int8"
+    dirty = not loaded or not _path_of(_mine()).exists() or len(keep) != len(meta["docs"]) or bool(meta.get("stale_pdfs"))
     embedded, batch, last_save = 0, [], time.monotonic()
     if progress and todo:  # the stage is this one from its start: the first document may take minutes
         progress(0, len(todo))
@@ -675,15 +685,18 @@ def _no_vector(docs: dict) -> dict[str, int]:
 
 
 def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> None:
+    model, prefix = _mine()
+    _write((model, prefix), {"model": model, "doc_prefix": prefix, "unit": "section", "dim": dim, "docs": docs, "rows": rows,
+                             "built_at": time.time(), **_no_vector(docs)}, scales.tobytes() + bytes(codes))
+
+
+def _write(owner: tuple[str, str], meta: dict, rows: bytes) -> None:
     """Rows first, then the meta naming them: a search between the two reads
     the old meta against longer rows, which `load` refuses by length, so it
     is served lexically and never against rows that are not its own."""
-    meta = {"model": CONFIG.embedding_model, "doc_prefix": CONFIG.embedding_doc_prefix, "unit": "section",
-            "pdf_pages": _PDF_PAGES, "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time(), **_no_vector(docs)}
-    path = _meta_path()  # once: the name depends on what is on disk, and rows and map must land under the same one
-    _paths.atomic_write_bytes(path.with_suffix(".q8"), scales.tobytes() + bytes(codes))
-    _paths.atomic_write_bytes(path, orjson.dumps(meta))
-    path.with_suffix(".f32").unlink(missing_ok=True)
+    path = _path_of(owner)
+    _paths.atomic_write_bytes(path.with_suffix(".q8"), rows)
+    _paths.atomic_write_bytes(path, orjson.dumps({**meta, "pdf_pages": _PDF_PAGES, "codes": "int8"}))
 
 
 def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:
@@ -693,18 +706,24 @@ def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:
     embedded before page markers cut it holds that version's (ADR-0181). One
     already at these offsets keeps its rows, and `offsets_of`, which reads the
     note, runs only for a note the store holds. Dropped rows stay in
-    `embed.q8` until that build copies only the kept ones."""
+    the rows' file until that build copies only the kept ones. From the older
+    version's map, which is not ours to change, its model's own file is made without them."""
+    def without_stale(meta: dict) -> dict | None:
+        docs = meta.get("docs", {})
+        stale = {rel for rel in rels if rel in docs and docs[rel]["offsets"] != offsets_of(rel)}
+        return {**meta, "docs": {rel: d for rel, d in docs.items() if rel not in stale}} if stale else None
+
     for path in _maps():
         try:
-            meta = orjson.loads(path.read_bytes())
+            meta = without_stale(orjson.loads(path.read_bytes()))
         except (OSError, ValueError):  # a map `load` refuses too: no row to drop
             continue
-        docs = meta.get("docs", {})
-        stale = [rel for rel in rels if rel in docs and docs[rel]["offsets"] != offsets_of(rel)]
-        for rel in stale:
-            del docs[rel]
-        if stale:
+        if meta:
             _paths.atomic_write_bytes(path, orjson.dumps(meta))
+    owner = _owner(_older_path())
+    if owner is not None and not _path_of(owner).exists() and (older := _read(_older_path())) \
+            and (meta := without_stale(older[0])):
+        _write(owner, meta, older[1].scales.tobytes() + older[1].codes.tobytes())
 
 
 def _scores(rows: _Rows, q: array) -> list[float]:

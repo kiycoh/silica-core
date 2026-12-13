@@ -174,36 +174,39 @@ def test_prefixes_reach_the_embedder_on_both_sides(root, monkeypatch):
 
 def test_an_unchanged_build_rewrites_nothing(root, tmp_path):
     root.build_index(embed=True)
-    files = [tmp_path / ".idx" / "embed.q8", tmp_path / ".idx" / "embed.json"]
+    from silica_core import embeddings
+    files = [embeddings._rows_path(), embeddings._meta_path()]
     before = [f.stat().st_mtime_ns for f in files]
     assert root.build_index(embed=True)["embeddings"] == {"docs": 3, "sections": 4, "embedded": 0, "model": "fake"}
     assert [f.stat().st_mtime_ns for f in files] == before
 
 
 def test_rows_are_int8_and_a_float32_store_converts_without_re_embedding(root, tmp_path, monkeypatch):
-    """embed.q8 is one float32 scale and dim int8 codes per row. A store
-    written before it (float32 rows in embed.f32) still serves, and the next
-    build rewrites it as int8 from the stored rows, not from the embedder."""
+    """The rows are one float32 scale and dim int8 codes each. A store written
+    before 2026-10-27 (float32 rows in embed.f32) still serves, and the next
+    build writes them as int8 from the stored rows, not from the embedder."""
     from array import array
     import orjson
     from silica_core import embeddings
     root.build_index(embed=True)
     idx = tmp_path / ".idx"
-    meta = orjson.loads((idx / "embed.json").read_bytes())
+    made = embeddings._meta_path(), embeddings._rows_path()
+    meta = orjson.loads(made[0].read_bytes())
     n, dim = meta["rows"], meta["dim"]
-    assert (idx / "embed.q8").stat().st_size == n * (4 + dim)
+    assert made[1].stat().st_size == n * (4 + dim)
     hits = [(h["path"], h["section"], h["dense"]) for h in root.search("car")["hits"]]
     _meta, rows = embeddings.load()
     legacy = array("f", [rows.scales[i] * c for i in range(n) for c in rows.codes[i * dim:(i + 1) * dim]])
     (idx / "embed.f32").write_bytes(legacy.tobytes())
-    (idx / "embed.q8").unlink()
+    for file in made:
+        file.unlink()
     meta.pop("codes")
     (idx / "embed.json").write_bytes(orjson.dumps(meta))
     monkeypatch.setattr(embeddings, "_CACHE", None)
     assert [(h["path"], h["section"], h["dense"]) for h in root.search("car")["hits"]] == hits
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts: pytest.fail(f"re-embedded {len(texts)} sections"))
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
-    assert (idx / "embed.q8").exists() and not (idx / "embed.f32").exists()
+    assert all(file.exists() for file in made) and (idx / "embed.f32").read_bytes() == legacy.tobytes()
 
 
 def test_numpy_and_pure_python_quantize_to_the_same_bytes(monkeypatch):
@@ -227,7 +230,7 @@ def test_a_build_the_embedder_stops_keeps_what_it_embedded_and_the_next_does_the
     from silica_core import embeddings
     monkeypatch.setattr(embeddings, "_BATCH", 1)  # one request per document
     monkeypatch.setattr(embeddings, "_SAVE_S", save_s)
-    meta = tmp_path / ".idx" / "embed.json"
+    meta = embeddings._meta_path()
     calls: list[int] = []
     on_disk_at_failure: list[int] = []
 
@@ -291,7 +294,7 @@ def test_a_build_stays_on_its_root_when_the_app_switches_vault_under_it(root, tm
     built = root.build_index(embed=True, progress=switch)
 
     assert built["embeddings"]["docs"] == 3
-    assert (tmp_path.parent / f"idx-{tmp_path.name}" / "embed.json").exists()
+    assert list((tmp_path.parent / f"idx-{tmp_path.name}").glob("embed-*.json"))
     assert not (tmp_path.parent / f"idx-{other.name}").exists(), "nothing of the old vault in the new one's folder"
     assert root.search("car")["dense"]["state"] == "no_vectors", "the new vault is served as its own"
 
@@ -484,6 +487,96 @@ def test_a_warm_up_that_keeps_failing_is_tried_less_and_less_often(root, monkeyp
         clock[0] += 1
         embeddings.retry_warm_up()
     assert tried[0] == 1060 and len(tried) <= 7
+
+
+def _as_0_15_0_left_it(core, idx) -> None:
+    """The vectors as that version wrote them: in `embed.json`, a PDF's page named by where it starts in one reader's text."""
+    import json
+
+    from silica_core import embeddings
+    made = embeddings._meta_path()
+    meta = json.loads(made.read_text())
+    meta["pdf_pages"] = 1
+    meta["docs"]["book.pdf"] = meta["docs"].pop("c.md")
+    rows = made.with_suffix(".q8").read_bytes()
+    for file in (made, made.with_suffix(".q8")):
+        file.unlink()
+    (idx / "embed.json").write_text(json.dumps(meta))
+    (idx / "embed.q8").write_bytes(rows)
+    embeddings._CACHE = None
+
+
+def test_the_vectors_of_an_older_version_are_taken_over_and_its_files_left_alone(root, tmp_path, monkeypatch):
+    """Both wrote `embed.json`, each refusing the other's pages: 0.15.0 in the app and this in the plugin, with one model,
+    embedded every PDF again at each turn, 18,247 pages on a vault of silica-agent's (review of 2026-12-13)."""
+    from silica_core import embeddings
+
+    idx = tmp_path / ".idx"
+    root.build_index(embed=True)
+    _as_0_15_0_left_it(root, idx)
+    theirs = {name: ((idx / name).read_bytes(), (idx / name).stat().st_mtime_ns) for name in ("embed.json", "embed.q8")}
+    assert root.search("car")["dense"]["state"] == "ready", "before any build of ours, its notes are searched"
+    asked = []
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: asked.extend(texts) or fake_embed(texts))
+    built = root.build_index(embed=True)["embeddings"]
+    assert built["embedded"] == 1 and "compaction" in asked[0], "its notes are taken over, the rest is made"
+    assert embeddings._meta_path().name.startswith("embed-fake-") and embeddings.other_models() == []
+    embeddings.forget({"a.md"}, lambda rel: [999])
+    (tmp_path / "a.md").write_text("# Cars\n\n## Engines\n\nAn automobile has another engine now.\n", encoding="utf-8")
+    root.build_index(embed=True)
+    root.build_index(rebuild=True, embed=True)
+    assert {name: ((idx / name).read_bytes(), (idx / name).stat().st_mtime_ns) for name in theirs} == theirs
+
+
+@pytest.mark.parametrize("broken", ["half a map", "half the rows", "no rows"])
+def test_an_older_version_s_vectors_that_cannot_be_read_are_made_from_nothing(root, tmp_path, broken):
+    idx = tmp_path / ".idx"
+    root.build_index(embed=True)
+    _as_0_15_0_left_it(root, idx)
+    file = idx / ("embed.json" if broken == "half a map" else "embed.q8")
+    data = file.read_bytes()[:40]
+    file.unlink()
+    if broken != "no rows":
+        file.write_bytes(data)
+    assert root.build_index(embed=True)["embeddings"] == {"docs": 3, "sections": 4, "embedded": 4, "model": "fake"}
+    assert not file.exists() or file.read_bytes() == data
+
+
+def test_a_row_that_is_not_numbers_is_not_taken_over(root, tmp_path, monkeypatch):
+    """0.15.0 stored what the model answered, NaN included."""
+    from array import array
+
+    from silica_core import embeddings
+    idx = tmp_path / ".idx"
+    root.build_index(embed=True)
+    row = embeddings.load()[0]["docs"]["b.md"]["row"]
+    _as_0_15_0_left_it(root, idx)
+    raw = bytearray((idx / "embed.q8").read_bytes())
+    raw[4 * row:4 * row + 4] = array("f", [float("nan")]).tobytes()
+    (idx / "embed.q8").unlink()
+    (idx / "embed.q8").write_bytes(bytes(raw))
+    asked = []
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: asked.extend(texts) or fake_embed(texts))
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 2
+    assert any("hound" in text for text in asked) and not any("automobile" in text for text in asked)
+    assert (idx / "embed.q8").read_bytes() == bytes(raw)
+
+
+def test_a_note_an_older_version_cut_elsewhere_is_not_taken_over(root, tmp_path, monkeypatch):
+    """What `forget` drops from the older version's vectors stays dropped, though its file is not ours to change."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    idx = tmp_path / ".idx"
+    root.build_index(embed=True)
+    _as_0_15_0_left_it(root, idx)
+    before = (idx / "embed.json").read_bytes(), (idx / "embed.q8").read_bytes()
+    monkeypatch.setattr(CONFIG, "embedding_model", "another")  # the index is brought up to date while another model is in use
+    embeddings.forget({"a.md"}, lambda rel: [999])
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+    assert set(embeddings.load()[0]["docs"]) == {"b.md"}
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 3
+    assert ((idx / "embed.json").read_bytes(), (idx / "embed.q8").read_bytes()) == before
 
 
 def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):

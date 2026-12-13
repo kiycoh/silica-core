@@ -316,6 +316,10 @@ under git included:
 In every folder where a search uses vectors, those of PDFs are made once more, in
 the first session after the update: they are now stored by page number, so that
 silica-agent and the plugin, which read a PDF's text differently, can share them.
+The vectors of notes are taken over as they are. The old files, `embed.json` and
+`embed.q8` (or `embed.f32`) in the folder's index under `~/.silica/index/`, stay on
+disk, 17 to 34 MB for 32,000 sections by the model: an older version that opens the same folder still
+uses them. When none does, they can be deleted by hand. Nothing here deletes them.
 
 ### When a folder changes kind
 
@@ -324,9 +328,9 @@ folder of code, changes the folder's model at the next session. That session
 makes the new model's vectors if they are not there yet, and its first search says
 so in the `dense` field, naming the source file when there is one. Nothing is
 deleted: each model's vectors have files
-of their own in the folder's index, under `~/.silica/index/` (`embed.json` and
-`embed.q8` for the first, `embed-<model>-….json` and `.q8` for the others), so
-going back embeds only what changed in between. The words index is not touched.
+of their own in the folder's index, under `~/.silica/index/`
+(`embed-<model>-….json` and `.q8`), so going back embeds only what changed in
+between. The words index is not touched.
 
 ### Install them
 
