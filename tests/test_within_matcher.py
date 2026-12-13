@@ -33,3 +33,13 @@ def test_an_empty_list_matches_nothing():
 def test_entries_that_mean_the_whole_root_or_escape_it_are_refused(bad):
     with pytest.raises(ValueError):
         within_matcher([bad])
+
+def test_a_long_list_of_files_answers_as_each_entry_would():
+    entries = [f"notes/{i:04}.md" for i in range(5000)] + ["Clienti/Rossi", "a/b/c/", "src/a.py"]
+    m = within_matcher(entries, unit_files=lambda path: path.endswith(".py"))
+    admitted = ["notes/0000.md", "notes/4999.md", "notes/0001.md/x", "Clienti/Rossi", "Clienti/Rossi/atto.pdf",
+                "Clienti/Rossi/2026/atto.pdf", "Clienti/Rossi/2026/", "a/b/c", "a/b/c/d/e.md", "src/a.py",
+                "src/a.py#120", "Clienti/Rossi/#1"]
+    refused = ["notes/5000.md", "notes", "notes/", "notes/0000.md#3", "Clienti", "Clienti/Rossini/atto.pdf",
+               "a/b", "a/b/cc.md", "src/a.py#x", "", "/Clienti/Rossi"]
+    assert [k for k in admitted if not m(k)] == [] and [k for k in refused if m(k)] == []

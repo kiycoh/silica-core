@@ -67,7 +67,7 @@ def within_matcher(entries: list[str],
     and an entry meaning the whole root or escaping it raises instead of
     silently widening the list.
     """
-    normalised: list[str] = []
+    normalised: set[str] = set()
     for entry in entries:
         slashed = entry.replace("\\", "/")
         # Checked before stripping: "/etc" must not degrade into the relative "etc".
@@ -76,7 +76,7 @@ def within_matcher(entries: list[str],
         stripped = slashed.strip("/")
         if stripped in ("", "."):
             raise ValueError(f"allow-list entry would mean the whole root: {entry!r}")
-        normalised.append(stripped)
+        normalised.add(stripped)
 
     def is_within(store_key: str) -> bool:
         # Only a numeric tail of a unit file is a code-unit offset; cutting at
@@ -85,10 +85,13 @@ def within_matcher(entries: list[str],
         path, separator, offset = store_key.rpartition("#")
         if not (unit_files and separator and offset.isascii() and offset.isdigit() and unit_files(path)):
             path = store_key
-        # shortcut: each key is matched against every entry, 0.248 s a search at 500 file entries
-        # on 5,000 notes (2026-12-11); reopen at a 500-member workspace: exact entries in a set,
-        # each key's parents checked against the folder entries
-        return any(path == entry or path.startswith(entry + "/") for entry in normalised)
+        # The key and each folder it is in, looked up: an entry does not say whether it names a file or
+        # a folder. Matched against every entry, 1,000 of them took a search from 26 ms to 489 (2026-12-13).
+        while path not in normalised:
+            path, inside, _name = path.rpartition("/")
+            if not inside:
+                return False
+        return True
 
     return is_within
 

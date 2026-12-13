@@ -37,7 +37,7 @@ it yet; the refactor is done when it does and the acceptance checks pass.
 
 ## 1. `silica_files` — inventory and index state
 
-`silica_files(folder="", status="", limit=200, cursor="", since="")`
+`silica_files(folder="", status="", limit=200, cursor="", since="", prop=[])`
 
 Lists what is under the root and what the index did with it. A file has
 exactly one `status`:
@@ -92,6 +92,19 @@ listed: the index refreshes on every search, so it keeps no record of what
 was there. The folders the walk did not enter have no date and are left
 out of a `since` listing, still counted in `excluded_dirs`.
 
+`prop` keeps only the notes whose frontmatter carries every `key: value` it
+lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
+prop_unreadable?}`: the criteria as given, how many notes under `folder` pass
+them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping or cannot be
+opened, absent when none has. Key and value are compared without case, quotes
+around the value are dropped, a list passes by any element, an empty value is
+no value. Every number of the listing is then of the notes that pass: no row
+for a PDF, a source file or a folder not entered. An unquoted `[[link]]` is a
+list inside a list to YAML and matches nothing. `[]` is no filter. A criterion
+without both halves is `bad_argument`. The frontmatter is read from the disk at
+each call, again only for a note whose time or size moved, and is kept in the
+process, not in the index.
+
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
 gitignored folder is often exactly where the notes are). One pattern per
@@ -118,7 +131,7 @@ the original as `source`. A PDF the index has not read yet is `changed`, not
 
 ## 2. `silica_search` — ranked passages with an honest zero
 
-`silica_search(query, folder="", k=5, per_doc=2, width=600, queries=[], exclude=[])`
+`silica_search(query, folder="", k=5, per_doc=2, width=600, queries=[], exclude=[], prop=[])`
 
 For a question that names no identifier, this comes before any grep (a
 Grep tool, or grep or rg in a shell), Glob or Read; grep is for an exact string or a symbol name already known (the
@@ -168,7 +181,8 @@ note that names no source holds its own text and stays a hit.
 
 Reply: `{query, hits: [{path, section, line, version, score, matched_terms, coverage, window, source?, source_state?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
-terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}}, index}`.
+terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
+prop_unknown?, prop_unreadable?}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index
@@ -188,6 +202,15 @@ terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?
   `terms_absent_in_scope` lists the query terms the corpus holds but nowhere
   under that folder, so a zero there is a zero of the scope, not of the
   corpus.
+
+- `prop` searches only the notes that carry every `key: value` it lists, by
+  the rule `silica_files` has, and `scope` gains the same four fields. The
+  statistics are those of a root holding only these notes, as under an
+  allow-list, so `docs`, `terms_absent` and the scores speak of them alone. A
+  converted note still names its original and says `source_state`, though a PDF
+  itself passes no filter. Cost on 2,170 notes: 2 to 8 ms over the 16 to 23 of
+  the same search without it, and 0.2 s once in a process (2026-12-13). A
+  property of the note that lists a cut book's parts does not reach the parts.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and
@@ -537,6 +560,9 @@ beyond the built-in PDF text layer.
 
 `Engine(root, settings=None, *, pdf_reader=None, index="lexical")` serves
 one root. `search`, `read` and `files` return the payloads of the tools above;
+`properties(folder)` gives `{props: {path: {key: value}}, unreadable, notes}`,
+every note's frontmatter as it is on disk now, which `prop` on `search` and
+`files` filters on; there a criterion without both halves raises `ValueError`.
 `walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
 `failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
 would serve (or None), `document_text(path)` the text the index reads with a
