@@ -21,19 +21,21 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the command ins
 
 # Answers as llama-server does where this module asks: the card list (b13171's own words, 2026-12-13), /health, /v1/rerank.
 _SERVER = f"""#!{sys.executable}
-import json, os, sys
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 if "--list-devices" in sys.argv:
     print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)")
     sys.exit()
 open(os.path.join(os.path.dirname(__file__), "started"), "a").write(json.dumps(sys.argv[1:]) + "\\n")
 class H(BaseHTTPRequestHandler):
+    first_s = float(os.environ.get("STAND_IN_FIRST_S", 0))
     def send(self, body):
         data = json.dumps(body).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     def do_GET(self): self.send({{"status": "ok"}})
     def do_POST(self):
         docs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["documents"]
+        time.sleep(H.first_s); H.first_s = 0
         self.send({{"results": [{{"index": i, "relevance_score": float(i)}} for i in range(len(docs))]}})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
@@ -249,6 +251,16 @@ def test_a_newer_pinned_build_is_downloaded_over_an_older_one(machine):
     machine.RUNTIME = machine.RUNTIME._replace(sha256=hashlib.sha256(machine.files["runtime.tar.gz"]).hexdigest())
     assert machine.install(ask=lambda question: True) == 0
     assert machine.installed()["binary"] != first and machine.served.count("runtime.tar.gz") == 2
+
+
+def test_the_first_answer_ever_may_take_longer_than_a_search_waits(machine, monkeypatch, capsys):
+    """On a machine that never ran it the driver compiles at the first request: 13.5 s, then 0.2 (2026-12-13)."""
+    from silica_core import rerank
+
+    monkeypatch.setattr(rerank, "_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("STAND_IN_FIRST_S", "1")
+    assert machine.install(ask=lambda question: True) == 0, capsys.readouterr().out
+    assert machine.installed()
 
 
 def test_a_trial_that_fails_leaves_no_server_and_no_record(machine, monkeypatch, capsys):

@@ -64,6 +64,11 @@ PORT = 12410
 # The server held 345 MiB on this build and 556 on a CUDA one (2026-12-13).
 _NEEDS_MIB = 600
 _LOAD_S = 60.0
+# On a machine that never ran it the driver compiles its shaders at the first
+# request and keeps them on disk: 13.5 s, then 0.2 (2026-12-13), and a search
+# waits 10. shortcut: a driver update empties that cache, and the first session
+# after it loses the reranker and says so; warm up in `start` if it is reported.
+_FIRST_ANSWER_S = 120.0
 _RESPAWN_S = 60.0
 
 _PROCESS: subprocess.Popen | None = None
@@ -264,6 +269,7 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
             raise RuntimeError("the llama.cpp archive holds no llama-server")
         entry = {"binary": str(binary), "model": str(_path(RERANKER)), "device": _device(binary, card, device), "port": PORT}
         start(entry)
+        print("Trying it; the first time the card takes up to a minute to prepare.", flush=True)
         took = _try(entry)
         _paths.atomic_write_bytes(_record(), orjson.dumps({"rerank": entry}, option=orjson.OPT_INDENT_2))
     except (OSError, ValueError, RuntimeError, httpx.HTTPError, subprocess.SubprocessError, tarfile.TarError) as e:
@@ -278,14 +284,20 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
 
 
 def _try(entry: dict) -> float:
-    """Milliseconds the server takes over a search's worth of passages."""
+    """Milliseconds the server takes over a search's worth of passages, the
+    first answer aside: that one also prepares the card."""
+    import httpx
+
     from silica_core import rerank
 
+    question, passages = "how long does a creditor have to object", ["A creditor may object within thirty days. " * 18] * 20
     _wait_ready(entry)
+    httpx.post(base_url(entry) + "/rerank", json={"model": CONFIG.rerank_model, "query": question, "documents": passages},
+               timeout=_FIRST_ANSWER_S).raise_for_status()
     CONFIG.rerank_base_url = base_url(entry)
     try:
         started = time.perf_counter()
-        rerank.scores("how long does a creditor have to object", ["A creditor may object within thirty days. " * 18] * 20)
+        rerank.scores(question, passages)
         return (time.perf_counter() - started) * 1000
     finally:
         CONFIG.rerank_base_url = ""
