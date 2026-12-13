@@ -96,6 +96,20 @@ def language_for(path: str | Path) -> str | None:
     return EXTENSION_MAP.get(Path(path).suffix.lower())
 
 
+# What the code lane reads beside the languages above: source cut into 80-line
+# windows, and the config and data files that only mean something beside code.
+_WINDOWED_SUFFIXES = frozenset({".rs", ".go", ".rb", ".php", ".kt", ".swift", ".scala", ".sh", ".sql", ".cfg",
+                                ".ini", ".yaml", ".yml", ".toml", ".json"})
+CODE_MAX_BYTES = 512 * 1024  # a lockfile, a minified bundle, a fixture dump: not read
+
+
+def read_as_code(rel: str) -> bool:
+    """Whether the code lane, when it is on, reads a file of this name."""
+    name = rel.rsplit("/", 1)[-1]
+    suffix = name[name.rfind("."):].lower() if "." in name else ""
+    return suffix in _WINDOWED_SUFFIXES or (language_for(rel) is not None and suffix not in (".html", ".css"))
+
+
 def grammar_for(language: str, path: str) -> str:
     """The tree-sitter grammar for a file. `.tsx` keeps the language name
     "typescript" (one walker, one family) but needs the tsx grammar: the plain

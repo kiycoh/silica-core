@@ -27,7 +27,7 @@ import yaml
 from pydantic import Field
 
 from silica_core.config import CONFIG
-from silica_core.kernel.code.codeast.base import language_for
+from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
 from silica_core.kernel.code.codeunits import outline as _code_outline
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
@@ -72,15 +72,9 @@ _MARK_OR_FENCE = re.compile(r"(?m)^(?:<!-- p\. (\d+) -->\r?$| {0,3}(`{3,}|~{3,})
 _PAGE = re.compile(r"p\.?\s*(\d+)", re.I)
 _WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 _TEXT_SUFFIXES = frozenset({".md", ".txt", ".rst", ".csv", ".json", ".yaml", ".yml", ".toml", ".xml", ".html"})
-# What the index reads as code when SILICA_INDEX_CODE is set: the languages
-# codeast parses, one unit per symbol, and these as windows of lines.
-# prose is always indexed, a heading section at a time; the code lane adds
-# source languages (codeast's, or 80-line windows for the rest) and the
-# config and data files that only mean something beside code
+# prose is always indexed, a heading section at a time; in a source tree the
+# code lane adds the files `read_as_code` names, one unit per symbol or window
 _PROSE_SUFFIXES = frozenset({".md", ".txt", ".rst"})
-_CODE_SUFFIXES = frozenset({".rs", ".go", ".rb", ".php", ".kt", ".swift", ".scala", ".sh", ".sql", ".cfg",
-                            ".ini", ".yaml", ".yml", ".toml", ".json"})
-_CODE_MAX_BYTES = 512 * 1024  # a lockfile, a minified bundle, a fixture dump: not read
 
 
 # ---------------------------------------------------------------------------
@@ -159,9 +153,7 @@ def _is_code(rel: str) -> bool:
     pin = getattr(_ENGINE_PIN, "pin", None)
     if not (CONFIG.index_code if pin is None else pin.index_code):
         return False
-    name = rel.rsplit("/", 1)[-1]
-    suffix = name[name.rfind("."):].lower() if "." in name else ""
-    return suffix in _CODE_SUFFIXES or (language_for(rel) is not None and suffix not in (".html", ".css"))
+    return read_as_code(rel)
 
 
 def _split_key(key: str) -> tuple[str, int | None]:
@@ -770,7 +762,7 @@ def _inventory(base: Path | None = None,
                 st = os.stat(path)
             except OSError:
                 continue
-            if st.st_size <= _CODE_MAX_BYTES:
+            if st.st_size <= CODE_MAX_BYTES:
                 out[rel] = st.st_mtime
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS and suffix != ".pdf" \
                 and _sidecar_of(Path(path), allowed) is None:
@@ -1400,8 +1392,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
             else:
                 row["status"] = "changed"
         elif _is_code(rel):
-            if st.st_size > _CODE_MAX_BYTES:
-                row.update(status="excluded", reason=f"not indexed: over {_CODE_MAX_BYTES // 1024} KB")
+            if st.st_size > CODE_MAX_BYTES:
+                row.update(status="excluded", reason=f"not indexed: over {CODE_MAX_BYTES // 1024} KB")
             else:
                 row["status"] = "indexed" if stamps.get(rel) == st.st_mtime else "changed"
         else:
@@ -1708,6 +1700,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         if stale := (embeddings.load() or ({},))[0].get("stale_pdfs"):
             leg["hint"] = (f"{stale} PDF ranked by words alone: their vectors are from a version that cut the pages "
                            "in the wrong place; run `silica-core index --embed`")
+    if changed := embeddings.changed_model():
+        leg["hint"] = f"{leg['hint']}; {changed}" if "hint" in leg else changed
     hybrid = leg["state"] == "ready"
     meta = _load_meta()
     state = index_state(meta, live=live)

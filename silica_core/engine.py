@@ -256,12 +256,11 @@ class Engine:
     def index_stamp(self) -> tuple[int, int]:
         """`st_mtime_ns` of the index's stamps and of its vectors, 0 when
         missing: a key that moves whenever a build writes either."""
+        from silica_core import embeddings
+
         with self._entered():
-            index = _paths.index_dir()
-        stamps = []
-        for name in ("stamps.json", "embed.json"):
             try:
-                stamps.append((index / name).stat().st_mtime_ns)
+                words = (_paths.index_dir() / "stamps.json").stat().st_mtime_ns
             except FileNotFoundError:
-                stamps.append(0)
-        return stamps[0], stamps[1]
+                words = 0
+            return words, embeddings.stamp()

@@ -101,9 +101,11 @@ def within(rel_path: str, root: str) -> bool:
 
 
 def default_sources(vault: str | Path) -> tuple[str, ...]:
+    """Prose, and code in a git folder that holds some: git alone says nothing
+    about the content, and notes are kept under it too."""
     out = ["prose"]
     try:
-        if vault and paths.repo_root_for(vault) is not None:
+        if vault and paths.repo_root_for(vault) is not None and paths.first_code_file(vault) is not None:
             out += ["code", "notebook"]
     except Exception:
         pass

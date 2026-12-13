@@ -156,9 +156,8 @@ def test_a_no_downloads_nothing(machine):
 
 
 def test_the_question_comes_after_what_will_change_on_disk(machine, capsys):
-    """The embedder's vectors take the place of the static model's: said before the yes, not after."""
     def no(question):
-        assert "in place of" in capsys.readouterr().out
+        assert "the ones there now are kept" in capsys.readouterr().out
         return False
 
     assert machine.install(ask=no) == 1
@@ -287,6 +286,29 @@ def test_a_session_embeds_with_the_installed_model_and_reranks(machine, folder_o
     assert reply["dense"] == {"state": "ready", "docs": 2} and reply["rerank"]["ran"] is True
 
 
+def test_a_folder_that_gets_its_first_source_file_goes_to_potion_and_says_so_once(machine, folder_of_notes, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    from silica_core.ui.mcp import configure_retrieval
+
+    machine.install(ask=lambda question: True)
+    configure_retrieval("local-hybrid").join(30)
+    _settle(machine)
+    kept = embeddings._meta_path()
+    before = kept.read_bytes()
+    (Path(CONFIG.vault_path) / "main.py").write_text("def compaction():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setattr(CONFIG, "index_code", True)
+    monkeypatch.setattr(embeddings, "_static_model", lambda: None)
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0, 0.0] for _ in texts])
+    configure_retrieval("local-hybrid").join(30)
+    first, second = (folder_of_notes.silica_search("how does compaction work") for _ in range(2))
+    assert CONFIG.embedding_model == embeddings.POTION and CONFIG.rerank_base_url == "", "the reranker goes with the pair"
+    assert first["dense"]["state"] == "ready" and "main.py" in first["dense"]["hint"]
+    assert "embeddinggemma-2" in first["dense"]["hint"] and "kept" in first["dense"]["hint"]
+    assert "hint" not in second["dense"]
+    assert kept.read_bytes() == before
+
+
 def test_an_embedder_that_does_not_start_leaves_words_and_the_old_vectors(machine, folder_of_notes, monkeypatch):
     """A build that failed before its first vector wrote an empty store over the one on disk."""
     from silica_core import embeddings
@@ -297,7 +319,8 @@ def test_an_embedder_that_does_not_start_leaves_words_and_the_old_vectors(machin
         static.setattr(CONFIG, "embedding_model", "model2vec/fake")
         static.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0] for _ in texts])
         folder_of_notes.build_index(embed=True)
-    before = embeddings._meta_path().read_bytes(), embeddings._rows_path().read_bytes()
+        store = embeddings._meta_path(), embeddings._rows_path()
+    before = [file.read_bytes() for file in store]
     machine.install(ask=lambda question: True)
     _stop(machine)
     monkeypatch.setenv("STAND_IN_DIES", "1")
@@ -305,7 +328,7 @@ def test_an_embedder_that_does_not_start_leaves_words_and_the_old_vectors(machin
     reply = folder_of_notes.silica_search("how does compaction work")
     assert reply["dense"]["state"] == "failed" and "embed-server.log" in reply["dense"]["hint"]
     assert reply["hits"][0]["path"] == "lsm.md"
-    assert (embeddings._meta_path().read_bytes(), embeddings._rows_path().read_bytes()) == before
+    assert [file.read_bytes() for file in store] == before and not embeddings._meta_path().exists()
 
     # a minute on, with the card free again: a search starts the whole warm-up over, in the same session
     monkeypatch.delenv("STAND_IN_DIES")
@@ -326,7 +349,8 @@ def test_an_embedder_that_fails_at_the_first_batch_leaves_the_old_vectors(folder
     with monkeypatch.context() as static:
         static.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0] for _ in texts])
         folder_of_notes.build_index(embed=True)
-    before = embeddings._meta_path().read_bytes()
+    store = embeddings._meta_path()
+    before = store.read_bytes()
 
     def refuses(texts):
         raise RuntimeError("down")
@@ -334,7 +358,7 @@ def test_an_embedder_that_fails_at_the_first_batch_leaves_the_old_vectors(folder
     monkeypatch.setattr(embeddings, "embed_texts", refuses)
     monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/another")
     assert "down" in folder_of_notes.build_index(embed=True)["error"]["hint"]
-    assert embeddings._meta_path().read_bytes() == before
+    assert store.read_bytes() == before and not embeddings._meta_path().exists()
 
 
 def test_a_folder_of_documents_without_the_models_is_searched_by_words_and_says_how_to_add_them(machine, folder_of_notes):

@@ -92,8 +92,10 @@ def check_models(config: Any) -> CheckResult:
                                            "an NVIDIA GPU, or on an Apple Silicon Mac")
     states = [f"{models.MODELS[kind].weights.what}, " + (f"running on port {entry['port']}" if models.ready(entry["port"])
               else "not running") for kind, entry in entries.items()]
-    # A folder of notes kept under git counts as code until its vault.yaml says otherwise.
-    where = ("Not used in this folder, whose code is indexed: if it holds documents, write `sources: [prose]` in its vault.yaml"
+    from silica_core.kernel.recall.paths import first_code_file
+    here = first_code_file(config.vault_path) if config.index_code and config.vault_path else None
+    where = ("Not used in this folder, whose code is indexed" + (f" ({here} is there)" if here else "")
+             + ": to search it as documents, write `sources: [prose]` in its vault.yaml"
              if config.index_code else "The plugin starts them and uses them in this folder")
     return CheckResult("models", "ok", "; ".join(states) + f". {where}")
 

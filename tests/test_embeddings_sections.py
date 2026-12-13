@@ -165,7 +165,7 @@ def test_prefixes_reach_the_embedder_on_both_sides(root, monkeypatch):
     monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
     # and until then, a store built under another model or prefix is not served
-    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "search_document: ")
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "passage: ")
     assert root.search("car")["dense"] == {"state": "no_vectors", "hint": "run `silica-core index --embed`"}
     monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
     monkeypatch.setattr(CONFIG, "embedding_model", "other")
@@ -381,3 +381,55 @@ def test_a_text_too_long_for_the_server_goes_by_its_beginning_and_takes_nobody_w
 
     monkeypatch.setattr(httpx.Client, "post", post)
     assert embeddings.embed_texts(["short", "x" * 300, "also short"]) == [[5.0], [75.0], [10.0]]
+
+
+def test_each_model_keeps_its_own_vectors_beside_the_others(root, tmp_path, monkeypatch):
+    """One file held whichever model came last: the plugin opened on a vault of silica-agent's wrote over the 32,451
+    vectors of the app's, which then made them again (found 2026-12-13)."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    root.build_index(embed=True)
+    first = (tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()
+    monkeypatch.setattr(CONFIG, "embedding_model", "vendor/another model")
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
+    assert ((tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()) == first
+    assert embeddings.load()[0]["model"] == "vendor/another model" and embeddings.other_models() == ["fake"]
+
+    # back to the first: only what changed meanwhile is embedded
+    (tmp_path / "a.md").write_text("# A\n\n## Alpha\n\nthe automobile drives on the road again\n", encoding="utf-8")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+    assert root.build_index(embed=True)["embeddings"]["embedded"] < 4
+    assert embeddings.other_models() == ["vendor/another model"]
+
+
+def test_another_document_prefix_is_another_store(root, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "title: none | text: ")
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_doc_prefix", "")
+    assert embeddings.load() is not None and root.build_index(embed=True)["embeddings"]["embedded"] == 0
+
+
+def test_a_note_cut_elsewhere_is_forgotten_by_every_models_vectors(root, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_model", "another")
+    root.build_index(embed=True)
+    embeddings.forget({"a.md"}, lambda rel: [999])
+    for model in ("another", "fake"):
+        monkeypatch.setattr(CONFIG, "embedding_model", model)
+        assert "a.md" not in embeddings.load()[0]["docs"], model
+
+
+def test_the_engines_stamp_follows_the_vectors_in_use(root, tmp_path, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    root.build_index(embed=True)
+    monkeypatch.setattr(CONFIG, "embedding_model", "another")
+    assert embeddings.stamp() == 0
+    root.build_index(embed=True)
+    assert embeddings.stamp() == embeddings._meta_path().stat().st_mtime_ns and embeddings._meta_path().name != "embed.json"

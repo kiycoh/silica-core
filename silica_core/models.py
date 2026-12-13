@@ -129,6 +129,7 @@ class _Held(NamedTuple):
 _HELD: dict[str, _Held] = {}
 _BRINGING: dict[str, threading.Thread] = {}
 _BRING = threading.Lock()
+_BOUND_RERANKER = ""  # the address `use_installed` gave CONFIG, "" when the user's or nobody's
 
 
 def _system() -> tuple[str, str]:
@@ -287,6 +288,9 @@ def use_installed(embedder: bool) -> None:
     background; the embedder only in the mode that builds the vectors by itself.
     Left alone: a model the user named, and a folder whose code is indexed,
     where neither was shown to help."""
+    global _BOUND_RERANKER
+    if _BOUND_RERANKER and CONFIG.rerank_base_url == _BOUND_RERANKER:  # bound before the folder got its first source file
+        CONFIG.rerank_base_url = _BOUND_RERANKER = ""
     entries = installed()
     if entries is None or CONFIG.index_code:
         return
@@ -295,7 +299,7 @@ def use_installed(embedder: bool) -> None:
         CONFIG.embedding_doc_prefix, CONFIG.embedding_query_prefix = DOC_PREFIX, QUERY_PREFIX
         restart_if_ours(CONFIG.embedding_base_url)
     if not CONFIG.rerank_base_url.strip():
-        CONFIG.rerank_base_url = base_url(entries["rerank"])
+        CONFIG.rerank_base_url = _BOUND_RERANKER = base_url(entries["rerank"])
         restart_if_ours(CONFIG.rerank_base_url)
 
 
@@ -389,7 +393,7 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
             print(f"  {item.what:<48} {item.size / 1e6:>5,.0f} MB")
         print(f"Into {folder()}. Your files and your searches stay on this machine.\n"
               f"Google asks whoever runs EmbeddingGemma 2 to keep to {USE_POLICY}\n"
-              "In each folder of documents the next session makes the vectors again with it, in place of the ones there now.")
+              "In each folder of documents the next session makes vectors with it; the ones there now are kept.")
         if not ask("Go on?"):
             print("nothing was installed")
             return 1
