@@ -104,6 +104,7 @@ _SETTLED = threading.Event()  # the warm-up is over: ready or failed
 VECTORS_WAIT_S = 3.0
 _wait_until: float | None = None
 _said_words_only = False
+_failed_at = 0.0
 
 
 def set_retrieval(mode: str) -> None:
@@ -183,6 +184,17 @@ def wait_vectors() -> None:
     _SETTLED.wait(max(0.0, _wait_until - time.monotonic()))
 
 
+def retry_warm_up() -> None:
+    """Start over a warm-up that failed at a server of ours, a minute after it
+    did: the card another program filled at the session's start may be free by
+    now, and a build that lost its server goes on from what it saved."""
+    from silica_core import models
+
+    if _MODE["state"] == "failed" and time.monotonic() - _failed_at >= models._RESPAWN_S \
+            and models.is_ours(CONFIG.embedding_base_url):
+        warm_up()
+
+
 def warm_up() -> threading.Thread:
     """Build the index, then its vectors, in a background thread: lexical
     search serves as soon as the first phase lands (`wait_vectors` apart), `dense` says
@@ -190,6 +202,11 @@ def warm_up() -> threading.Thread:
     With no embedder the first phase is all."""
     import silica_core.core as core
     from silica_core import models
+
+    def failed(why: str) -> None:
+        global _failed_at
+        _failed_at = time.monotonic()
+        _MODE.update(state="failed", hint=why)
 
     def run() -> None:
         try:
@@ -204,10 +221,10 @@ def warm_up() -> threading.Thread:
                 models.wait_first_answer(CONFIG.embedding_base_url)  # or a build at a starting server fails for the session
             out = core.build_index(embed=True)
         except Exception as e:
-            _MODE.update(state="failed", hint=str(e))
+            failed(str(e))
         else:
             if "error" in out:
-                _MODE.update(state="failed", hint=out["error"]["hint"])
+                failed(out["error"]["hint"])
             else:
                 _MODE.update(state="ready")
         finally:

@@ -1661,6 +1661,7 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, widt
     schema, which the agent pins, never shows `within`: the list is a
     caller's permission boundary, not a model's choice."""
     from silica_core import embeddings
+    embeddings.retry_warm_up()
     embeddings.wait_vectors()  # before the lock below, which the warm-up needs to finish
     live, unextracted = _inventory()
     # A local-hybrid warm-up over a folder nothing has indexed yet: wait for

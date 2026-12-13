@@ -340,6 +340,7 @@ def waiting(url: str) -> str:
 
 def wait_first_answer(url: str) -> None:
     """Block while the server at `url` is being brought up; raise with the reason when it did not come."""
+    waiting(url)  # starts over one that failed over a minute ago
     if (thread := _BRINGING.get(url)) is not None:
         thread.join()
     if (held := _HELD.get(url)) is not None:

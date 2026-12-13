@@ -306,6 +306,16 @@ def test_an_embedder_that_does_not_start_leaves_words_and_the_old_vectors(machin
     assert reply["hits"][0]["path"] == "lsm.md"
     assert (embeddings._meta_path().read_bytes(), embeddings._rows_path().read_bytes()) == before
 
+    # a minute on, with the card free again: a search starts the whole warm-up over, in the same session
+    monkeypatch.delenv("STAND_IN_DIES")
+    assert folder_of_notes.silica_search("how does compaction work")["dense"]["state"] == "failed", "not at every search"
+    monkeypatch.setattr(machine, "_RESPAWN_S", 0.0)
+    folder_of_notes.silica_search("how does compaction work")
+    for thread in threading.enumerate():
+        if thread.name == "silica-warm-up":
+            thread.join(30)
+    assert folder_of_notes.silica_search("how does compaction work")["dense"]["state"] == "ready"
+
 
 def test_an_embedder_that_fails_at_the_first_batch_leaves_the_old_vectors(folder_of_notes, monkeypatch):
     from silica_core import embeddings
@@ -397,13 +407,18 @@ def test_a_server_that_would_not_start_is_tried_again_later(machine, monkeypatch
 
 
 def test_our_own_reranker_that_times_out_is_asked_again_behind_the_searches(machine, monkeypatch):
+    import httpx
+
     from silica_core import rerank
 
     machine.install(ask=lambda question: True)
     _use(machine)
     _settle(machine)
-    with monkeypatch.context() as slow:
-        slow.setattr(rerank, "_TIMEOUT_S", 1e-6)
+    def slow(url, body):
+        raise httpx.ReadTimeout("timed out")
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(rerank, "_post", slow)
         with pytest.raises(RuntimeError, match="took more than"):
             rerank.scores("q", ["a"])
     _settle(machine)
