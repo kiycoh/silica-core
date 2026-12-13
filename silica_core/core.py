@@ -1090,11 +1090,14 @@ def prune_index(remove: bool = False) -> dict:
 def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, float] | None = None,
                  allow_remote: bool = False, progress: Callable[[str, int, int], None] | None = None) -> dict:
     """Build or refresh the document index. Incremental by mtime; `rebuild`
-    re-reads everything. Never raises for one unreadable file: it lands in
+    re-reads everything and embeds it again. Never raises for one unreadable file: it lands in
     `failed` and in the failures file `silica_files` reports from. Saves
     every `_FLUSH_S` seconds, so an interrupted build resumes where it
     stopped. `live` is `_notes()` when the caller already walked."""
     meta = _load_meta()
+    # Only a rebuild someone asked for reaches the vectors: an index with no words
+    # yet, or another tokenizer's, says nothing about the text they were made from.
+    embed_again = rebuild
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
         meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {}, "unread_pages": {},
@@ -1242,7 +1245,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         to_embed = [(rel, stamps[rel], functools.partial(_embed_units, rel)) for rel in live if rel in stamps]
         try:
             out["embeddings"] = embeddings.build(
-                to_embed, rebuild=rebuild,
+                to_embed, rebuild=embed_again,
                 progress=(lambda done, total: progress("vectors", done, total)) if progress else None)
         except Exception as e:
             return _error("bad_argument", f"embeddings failed: {e}", **out)
@@ -1701,6 +1704,9 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                "run `silica-core index --embed --allow-remote` once to allow it"}
     else:
         leg = {"state": "ready"}
+        if stale := (embeddings.load() or ({},))[0].get("stale_pdfs"):
+            leg["hint"] = (f"{stale} PDF ranked by words alone: their vectors are from a version that cut the pages "
+                           "in the wrong place; run `silica-core index --embed`")
     hybrid = leg["state"] == "ready"
     meta = _load_meta()
     state = index_state(meta, live=live)
@@ -1714,8 +1720,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
             or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))):
         # `wait=False`: another process mid-build is served around, not waited for
-        state = build_index(rebuild=state["state"] == "cold", embed=embeddings.lazy_embed(), live=live,
-                            wait=False)["index"]
+        state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
         meta = _load_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
     unit_allowed = _admission(within, units=True)
