@@ -695,16 +695,14 @@ def looks_like_code(root, sample_max: int = 400) -> bool:
     return code > prose
 
 
-def first_code_file(root: str | Path) -> str | None:
-    """The first file under `root`, root-relative, that the code lane would
-    read, or None: what makes a git folder one of code (vault_manifest). Its own
-    vault.yaml aside, which `silica-core init` writes everywhere.
-
-    Presence and not `looks_like_code`'s majority, because a repository of
-    documents and code is searched as code (the owner's ruling, 2026-12-13); and
-    the code lane's whole list, config files included, so that no folder loses a
-    file it was searched by. It walks past what the index's own walk skips."""
-    from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
+def first_source_file(root: str | Path) -> str | None:
+    """The first source file under `root`, root-relative, that the code lane
+    would read, or None. Presence and not `looks_like_code`'s majority: a
+    repository of documents and code is searched as code (the owner's ruling,
+    2026-12-13). Config and data files are no sign of it: of six folders of
+    notes looked at, two held silica-agent's own provenance.json and one a
+    desktop.ini. It walks past what the index's own walk skips."""
+    from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, is_source
 
     skip = ignore_path_matcher(root)
     for here, dirs, files in os.walk(root):
@@ -713,7 +711,7 @@ def first_code_file(root: str | Path) -> str | None:
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not skip(prefix + d))
         for name in sorted(files):
             rel = prefix + name
-            if name.startswith(".") or not read_as_code(rel) or skip(rel) or rel == "vault.yaml":
+            if name.startswith(".") or not is_source(rel) or skip(rel):
                 continue
             try:
                 if os.path.getsize(os.path.join(here, name)) <= CODE_MAX_BYTES:

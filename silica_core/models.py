@@ -39,6 +39,7 @@ import orjson
 
 from silica_core.config import CONFIG
 from silica_core.kernel.recall import paths as _paths
+from silica_core.kernel.vault_manifest import searched_as_code
 
 
 class Download(NamedTuple):
@@ -129,7 +130,6 @@ class _Held(NamedTuple):
 _HELD: dict[str, _Held] = {}
 _BRINGING: dict[str, threading.Thread] = {}
 _BRING = threading.Lock()
-_BOUND_RERANKER = ""  # the address `use_installed` gave CONFIG, "" when the user's or nobody's
 
 
 def _system() -> tuple[str, str]:
@@ -286,20 +286,17 @@ def _first_answer(kind: str, entry: dict) -> None:
 def use_installed(embedder: bool) -> None:
     """Point the search at the installed servers and bring them up in the
     background; the embedder only in the mode that builds the vectors by itself.
-    Left alone: a model the user named, and a folder whose code is indexed,
-    where neither was shown to help."""
-    global _BOUND_RERANKER
-    if _BOUND_RERANKER and CONFIG.rerank_base_url == _BOUND_RERANKER:  # bound before the folder got its first source file
-        CONFIG.rerank_base_url = _BOUND_RERANKER = ""
+    Left alone: a model the user named, and a folder searched as code, where
+    neither was shown to help."""
     entries = installed()
-    if entries is None or CONFIG.index_code:
+    if entries is None or searched_as_code():
         return
     if embedder and not CONFIG.embedding_model:  # a static model the user named stays (embeddings.set_retrieval)
         CONFIG.embedding_base_url, CONFIG.embedding_model = base_url(entries["embed"]), EMBEDDING_MODEL
         CONFIG.embedding_doc_prefix, CONFIG.embedding_query_prefix = DOC_PREFIX, QUERY_PREFIX
         restart_if_ours(CONFIG.embedding_base_url)
     if not CONFIG.rerank_base_url.strip():
-        CONFIG.rerank_base_url = _BOUND_RERANKER = base_url(entries["rerank"])
+        CONFIG.rerank_base_url = base_url(entries["rerank"])
         restart_if_ours(CONFIG.rerank_base_url)
 
 
@@ -424,7 +421,7 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
         print(f"not installed: {e}")
         return 1
     print(f"Ready: {sections:,.0f} sections embedded a second, 20 passages reordered in {reordered:,.0f} ms. The Claude Code "
-          "plugin uses them from the next session, in folders whose code is not indexed.")
+          "plugin uses them from the next session, in folders that hold no source code.")
     return 0
 
 

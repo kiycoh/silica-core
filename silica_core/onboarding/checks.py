@@ -7,6 +7,7 @@ detail, hint) with status ok | warn | fail."""
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -92,11 +93,12 @@ def check_models(config: Any) -> CheckResult:
                                            "an NVIDIA GPU, or on an Apple Silicon Mac")
     states = [f"{models.MODELS[kind].weights.what}, " + (f"running on port {entry['port']}" if models.ready(entry["port"])
               else "not running") for kind, entry in entries.items()]
-    from silica_core.kernel.recall.paths import first_code_file
-    here = first_code_file(config.vault_path) if config.index_code and config.vault_path else None
-    where = ("Not used in this folder, whose code is indexed" + (f" ({here} is there)" if here else "")
-             + ": to search it as documents, write `sources: [prose]` in its vault.yaml"
-             if config.index_code else "The plugin starts them and uses them in this folder")
+    from silica_core.kernel.vault_manifest import searched_as_code
+    why = searched_as_code()
+    # A set SILICA_INDEX_CODE is read before vault.yaml, so there the advice would do nothing.
+    advice = "" if os.getenv("SILICA_INDEX_CODE") is not None else ". `sources: [prose]` in its vault.yaml says it holds documents"
+    where = (f"Not used in this folder, which is searched as code: {why}{advice}" if why
+             else "The plugin starts them and uses them in this folder")
     return CheckResult("models", "ok", "; ".join(states) + f". {where}")
 
 

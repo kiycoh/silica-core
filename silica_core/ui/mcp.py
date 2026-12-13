@@ -110,7 +110,6 @@ def root_gate(retrieval: str):
     serves from then on."""
     from pathlib import Path
 
-    from silica_core import embeddings
     from silica_core.config import CONFIG
     from silica_core.kernel.vault_manifest import apply_manifest_to_config, initialised, reset_manifest_cache
 
@@ -124,15 +123,13 @@ def root_gate(retrieval: str):
                 f"{root} is not a silica root: run `silica-core init` there once (in Claude Code with the "
                 "plugin: /silica-init), or start the "
                 "session in a folder that has vault.yaml")}, "root": str(root)})
-        # What the folder holds is read again at each call until it holds code: one adopted since this server started had
-        # no manifest to read then, and a new repository gets its first source file during the session. Not while vectors
-        # are being built, or a build would go on with another model than it began with.
-        if not started or (not CONFIG.index_code and embeddings.warmup_state()["state"] != "warming"):
+        if not started:
+            started = True
+            # A folder adopted since this server started had no manifest to read then, and what it declares was
+            # ignored until the next session.
             reset_manifest_cache()
             apply_manifest_to_config()
-            if not started or CONFIG.index_code:
-                started = True
-                configure_retrieval(retrieval)  # here and not at import: a folder that is not a root starts no GPU server
+            configure_retrieval(retrieval)  # here and not at import: a folder that is not a root starts no GPU server
         return None
 
     return check

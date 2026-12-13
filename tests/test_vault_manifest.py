@@ -29,7 +29,6 @@ def test_defaults_include_code_inside_git(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     vault = tmp_path / ".silica"
     vault.mkdir()
-    (vault / "main.py").write_text("x = 1\n", encoding="utf-8")
     assert load_manifest(vault).sources == ("prose", "code", "notebook")
 
 
@@ -167,41 +166,54 @@ def test_apply_manifest_index_code_env_wins(tmp_path, monkeypatch):
     assert CONFIG.index_code is True
 
 
-# --- a folder is code by what it holds (the owner's ruling of 2026-12-13) ------
+# --- a git folder is searched as code by what it holds (the owner's ruling of 2026-12-13) ------
 
-@pytest.mark.parametrize("files, code", [
-    (["notes/a.md", "papers/b.pdf", "vault.yaml"], False),
-    (["notes/a.md", "src/main.py"], True),
-    (["notes/a.md", "deploy/service.yaml"], True),  # on the list of what the code lane reads, so it stays searchable
-    (["a.md", "node_modules/x/index.js", ".obsidian/plugins/p/main.js", "old/kept.py"], False),
-    (["page.html", "style.css", "data.csv"], False),
-    ([], False),
+def _searched_as_code(root, monkeypatch) -> str | None:
+    from silica_core.kernel.vault_manifest import searched_as_code
+    monkeypatch.delenv("SILICA_INDEX_CODE", raising=False)
+    monkeypatch.setattr(CONFIG, "vault_path", str(root))
+    monkeypatch.setattr(CONFIG, "index_code", False)
+    reset_manifest_cache()
+    apply_manifest_to_config()
+    return searched_as_code()
+
+
+@pytest.mark.parametrize("files, why", [
+    (["notes/a.md", "papers/b.pdf", "vault.yaml"], None),
+    (["notes/a.md", "provenance.json", "desktop.ini", "mkdocs.yml"], None),
+    (["notes/a.md", "src/main.py"], "src/main.py"),
+    (["notes/a.md", "lesson/insert.sql"], "lesson/insert.sql"),
+    (["a.md", "node_modules/x/index.js", ".obsidian/plugins/p/main.js", "old/kept.py"], None),
+    (["page.html", "style.css", "data.csv"], None),
+    ([], None),
 ])
-def test_a_git_folder_is_code_only_when_it_holds_a_file_the_code_lane_reads(tmp_path, files, code):
-    """Until 0.15.0 git alone made it one, so notes kept under git got the static model and not the GPU's."""
+def test_a_git_folder_is_searched_as_code_only_when_it_holds_a_source_file(tmp_path, monkeypatch, files, why):
+    """Until 0.15.0 git alone decided, so notes kept under git got the static model and not the GPU's."""
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / ".silicaignore").write_text("old/\n", encoding="utf-8")
     for rel in files:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("# one line\n", encoding="utf-8")
-    assert ("code" in load_manifest(tmp_path).sources) is code
+    said = _searched_as_code(tmp_path, monkeypatch)
+    assert said is None if why is None else why in said
+    assert CONFIG.index_code, "what the index reads does not change: a repository of YAML alone keeps its YAML"
 
 
-def test_a_file_too_large_for_the_code_lane_does_not_make_the_folder_code(tmp_path):
+def test_a_source_file_too_large_to_be_read_does_not_count(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "export.json").write_text(" " * (513 * 1024), encoding="utf-8")
-    assert "code" not in load_manifest(tmp_path).sources
+    (tmp_path / "bundle.js").write_text(" " * (513 * 1024), encoding="utf-8")
+    assert _searched_as_code(tmp_path, monkeypatch) is None
 
 
-def test_what_vault_yaml_declares_wins_over_the_content(tmp_path):
+def test_what_vault_yaml_declares_wins_over_the_content(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "vault.yaml").write_text("sources: [prose, code]\n", encoding="utf-8")
-    assert "code" in load_manifest(tmp_path).sources, "declared before there is any"
+    assert "vault.yaml" in _searched_as_code(tmp_path, monkeypatch), "declared before there is any"
     (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
     (tmp_path / "vault.yaml").write_text("sources: [prose]\n", encoding="utf-8")
-    assert "code" not in load_manifest(tmp_path).sources
+    assert _searched_as_code(tmp_path, monkeypatch) is None
 
 
-def test_outside_git_nothing_changes(tmp_path):
+def test_scripts_outside_git_do_not_make_a_folder_of_notes_code(tmp_path, monkeypatch):
     (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
-    assert load_manifest(tmp_path).sources == ("prose",)
+    assert _searched_as_code(tmp_path, monkeypatch) is None and not CONFIG.index_code

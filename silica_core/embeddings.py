@@ -48,6 +48,7 @@ import orjson
 
 from silica_core.config import CONFIG
 from silica_core.kernel.recall import paths as _paths
+from silica_core.kernel.vault_manifest import searched_as_code
 
 _UNIT_CHARS = 6000
 _BATCH = 16
@@ -116,8 +117,8 @@ _failed_at = 0.0
 def set_retrieval(mode: str) -> None:
     """`lexical` (the default: whatever SILICA_EMBEDDING_* names, or nothing)
     or `local-hybrid`: a model on this machine and no endpoint of the user's, so
-    no text ever leaves it. The model2vec one the environment names; else, where
-    code is indexed, potion; else none until `models.use_installed` binds the
+    no text ever leaves it. The model2vec one the environment names; else, in a
+    folder searched as code, potion; else none until `models.use_installed` binds the
     GPU's. By folder and not by file: one index holds the vectors of one model.
     Resets the warm-up.
 
@@ -136,7 +137,7 @@ def set_retrieval(mode: str) -> None:
     if mode == "local-hybrid":
         CONFIG.embedding_base_url = CONFIG.embedding_api_key = ""
         if not _local_model():
-            CONFIG.embedding_model = POTION if CONFIG.index_code else ""
+            CONFIG.embedding_model = POTION if searched_as_code() else ""
             # they were written for the model just replaced, and potion wants none
             CONFIG.embedding_doc_prefix = CONFIG.embedding_query_prefix = ""
 
@@ -196,9 +197,9 @@ def _tell_of_other_vectors() -> None:
     global _changed_model
     if load() is not None or not (others := other_models()):
         return
-    here = _paths.first_code_file(CONFIG.vault_path) if CONFIG.index_code and CONFIG.vault_path else None
-    why = " because its code is indexed" + (f" ({here} is there)" if here else "") if CONFIG.index_code else ""
-    _changed_model = (f"this folder's vectors are made with {CONFIG.embedding_model.rsplit('/', 1)[-1]} from this session on{why}; "
+    why = searched_as_code()
+    _changed_model = (f"this folder's vectors are made with {CONFIG.embedding_model.rsplit('/', 1)[-1]} from this session on"
+                      f"{f' ({why})' if why else ''}; "
                       f"those of {', '.join(model.rsplit('/', 1)[-1] for model in others)} are kept beside them")
 
 
@@ -619,9 +620,10 @@ def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> N
     is served lexically and never against rows that are not its own."""
     meta = {"model": CONFIG.embedding_model, "doc_prefix": CONFIG.embedding_doc_prefix, "unit": "section",
             "pdf_pages": _PDF_PAGES, "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time()}
-    _paths.atomic_write_bytes(_rows_path(), scales.tobytes() + bytes(codes))
-    _paths.atomic_write_bytes(_meta_path(), orjson.dumps(meta))
-    _legacy_rows_path().unlink(missing_ok=True)
+    path = _meta_path()  # once: the name depends on what is on disk, and rows and map must land under the same one
+    _paths.atomic_write_bytes(path.with_suffix(".q8"), scales.tobytes() + bytes(codes))
+    _paths.atomic_write_bytes(path, orjson.dumps(meta))
+    path.with_suffix(".f32").unlink(missing_ok=True)
 
 
 def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:

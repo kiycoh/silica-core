@@ -41,28 +41,6 @@ def test_a_code_folder_adopted_while_the_server_runs_is_served_as_code(tmp_path,
     assert check() is None and seen == [True]
 
 
-def test_the_first_source_file_written_in_a_session_makes_the_folder_code_in_that_session(tmp_path, monkeypatch):
-    """`git init`, a README, and the agent writes main.py: code search must not wait for the next session."""
-    import subprocess
-
-    from silica_core import embeddings
-    from silica_core.ui import mcp
-    monkeypatch.delenv("SILICA_INDEX_CODE", raising=False)
-    monkeypatch.setattr(CONFIG, "vault_path", str(tmp_path))
-    monkeypatch.setattr(CONFIG, "index_code", False)
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / "vault.yaml").write_text("# silica-core init\n", encoding="utf-8")
-    seen: list[bool] = []
-    monkeypatch.setattr(mcp, "configure_retrieval", lambda retrieval: seen.append(CONFIG.index_code))
-    check = mcp.root_gate("local-hybrid")
-    assert check() is check() is None and seen == [False]
-    (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setitem(embeddings._MODE, "state", "warming")
-    assert check() is None and seen == [False], "a build running with one model is not handed another"
-    monkeypatch.setitem(embeddings._MODE, "state", "ready")
-    assert check() is check() is None and seen == [False, True]
-
-
 def test_over_the_wire_a_folder_without_vault_yaml_gets_not_initialised(tmp_path):
     import os
     import subprocess

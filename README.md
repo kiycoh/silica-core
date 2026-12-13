@@ -261,16 +261,22 @@ This is what the Claude Code plugin and every entry `silica-core setup` writes d
 | Folder | With the models installed | Without them |
 |---|---|---|
 | documents | words, EmbeddingGemma 2 and the reranker | words alone |
-| its code is indexed | words and `potion-retrieval-32M`, a small static model that needs no GPU | the same |
+| code | words and `potion-retrieval-32M`, a small static model that needs no GPU | the same |
 
 Without the models, the first search of a session in a folder of documents says
 in its `dense` field that it ranked by words alone, and which command adds them.
 
-The rule goes by folder, not by file: an index holds the vectors of one model,
-so the documents inside a repository are searched with potion too. A folder
-under git counts as one whose code is indexed. If yours holds documents, write
-`sources: [prose]` in its `vault.yaml`; `silica-core doctor` says when this is
-the case. A static model you name yourself in `SILICA_EMBEDDING_MODEL`
+A folder counts as code when it is under git and holds at least one source file.
+Notes and PDFs kept under git are documents, and so are configuration, data and
+web pages (`.json`, `.yaml`, `.toml`, `.ini`, `.cfg`, `.html`, `.css`). What
+`.silicaignore` names, hidden folders and dependencies such as `node_modules` are
+not looked at. One script is enough, though: to search such a folder as documents,
+write `sources: [prose]` in its `vault.yaml`, which wins over what the folder
+holds and leaves the code out of the index. `silica-core doctor` names the file
+that made a folder count as code.
+
+The rule goes by folder, not by file: a search uses the vectors of one model, so
+the documents inside a repository are searched with potion too. A static model you name yourself in `SILICA_EMBEDDING_MODEL`
 (`model2vec/…`) takes the embedder's place in every folder.
 
 **On documents** (2026-12-13). Claude Haiku 5.5 answered 400 questions over
@@ -293,21 +299,30 @@ interval -0.051 to +0.108.
 ### If you used 0.15.0 or older
 
 The plugin and the entries `silica-core setup` writes used potion in every
-folder. In folders whose code is indexed nothing changes. In folders of
-documents:
+folder. In folders of code nothing changes. In folders of documents, notes kept
+under git included:
 
 - **Without the models installed,** search is by words alone. The vectors potion
-  made are not used and not deleted: they stay in the folder's index, under
-  `~/.silica/index/`, in `embed.json` and `embed.q8`. To search with them as
+  made are not used and not deleted. To search with them as
   before, add this line to `~/.silica/.env`, which silica-agent reads too:
 
   ```bash
   SILICA_EMBEDDING_MODEL=model2vec/minishlab/potion-retrieval-32M
   ```
 
-- **With the models installed,** the first session in each folder makes the
-  vectors again with EmbeddingGemma 2 and writes them over potion's. The command
-  says so before it asks. If you go back later, potion makes its own again.
+- **With the models installed,** the first session in each folder makes vectors
+  with EmbeddingGemma 2. Potion's are kept. The command says so before it asks.
+
+### When a folder changes kind
+
+The first source file in a folder of documents, or the last one gone from a
+folder of code, changes the folder's model at the next session. That session
+makes the new model's vectors if they are not there yet, and its first search says
+so in the `dense` field, naming the source file when there is one. Nothing is
+deleted: each model's vectors have files
+of their own in the folder's index, under `~/.silica/index/` (`embed.json` and
+`embed.q8` for the first, `embed-<model>-….json` and `.q8` for the others), so
+going back embeds only what changed in between. The words index is not touched.
 
 ### Install them
 

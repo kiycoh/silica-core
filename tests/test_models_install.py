@@ -243,15 +243,38 @@ def test_the_users_own_static_model_is_left_alone(machine, monkeypatch):
     assert CONFIG.embedding_model == "model2vec/minishlab/potion-base-8M" and CONFIG.embedding_base_url == ""
 
 
-def test_a_code_folder_keeps_potion_and_no_reranker(machine, monkeypatch):
-    """The owner's ruling of 2026-12-13: on code neither new model was shown to help, and potion stays."""
+@pytest.mark.parametrize("source_file", [True, False])
+def test_a_git_folder_gets_potion_with_a_source_file_and_the_pair_without(machine, tmp_path, monkeypatch, source_file):
+    """The owner's rulings of 2026-12-13: potion stays on code, where neither new model was shown to help, and a git
+    folder that holds only documents gets the pair with nothing to write in vault.yaml."""
     from silica_core import embeddings
     from silica_core.config import CONFIG
 
+    root = _git_folder(tmp_path, monkeypatch)
+    (root / "paper.md").write_text("# Paper\n", encoding="utf-8")
+    if source_file:
+        (root / "main.py").write_text("x = 1\n", encoding="utf-8")
     machine.install(ask=lambda question: True)
-    monkeypatch.setattr(CONFIG, "index_code", True)
     _use(machine)
-    assert CONFIG.embedding_model == embeddings.POTION and CONFIG.embedding_base_url == CONFIG.rerank_base_url == ""
+    assert CONFIG.index_code, "what the index reads is git's to say, as before"
+    assert (CONFIG.embedding_model == embeddings.POTION) is source_file
+    assert (CONFIG.embedding_base_url == CONFIG.rerank_base_url == "") is source_file
+
+
+def _git_folder(tmp_path, monkeypatch) -> Path:
+    import subprocess
+
+    from silica_core.config import CONFIG
+    from silica_core.kernel.vault_manifest import apply_manifest_to_config, reset_manifest_cache
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    monkeypatch.delenv("SILICA_INDEX_CODE", raising=False)
+    monkeypatch.setattr(CONFIG, "vault_path", str(root))
+    reset_manifest_cache()
+    apply_manifest_to_config()
+    return root
 
 
 @pytest.fixture
@@ -286,18 +309,20 @@ def test_a_session_embeds_with_the_installed_model_and_reranks(machine, folder_o
     assert reply["dense"] == {"state": "ready", "docs": 2} and reply["rerank"]["ran"] is True
 
 
-def test_a_folder_that_gets_its_first_source_file_goes_to_potion_and_says_so_once(machine, folder_of_notes, monkeypatch):
+def test_a_folder_that_gets_its_first_source_file_goes_to_potion_and_says_so_once(machine, folder_of_notes, tmp_path, monkeypatch):
     from silica_core import embeddings
     from silica_core.config import CONFIG
     from silica_core.ui.mcp import configure_retrieval
 
+    root = _git_folder(tmp_path, monkeypatch)
+    (root / "lsm.md").write_text("# Compaction\n\nLeveled compaction merges sorted runs level by level.\n", encoding="utf-8")
     machine.install(ask=lambda question: True)
     configure_retrieval("local-hybrid").join(30)
     _settle(machine)
     kept = embeddings._meta_path()
     before = kept.read_bytes()
-    (Path(CONFIG.vault_path) / "main.py").write_text("def compaction():\n    return 1\n", encoding="utf-8")
-    monkeypatch.setattr(CONFIG, "index_code", True)
+    (root / "main.py").write_text("def compaction():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setattr(CONFIG, "rerank_base_url", "")  # the next session starts without one
     monkeypatch.setattr(embeddings, "_static_model", lambda: None)
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0, 0.0] for _ in texts])
     configure_retrieval("local-hybrid").join(30)
@@ -492,7 +517,7 @@ def test_a_reranker_of_the_users_that_times_out_is_off_until_restart(machine, mo
     assert len(asked) == 1
 
 
-def test_doctor_names_the_command_and_what_it_installed(machine, monkeypatch):
+def test_doctor_names_the_command_and_what_it_installed(machine, tmp_path, monkeypatch):
     from silica_core.config import CONFIG
     from silica_core.onboarding import checks
 
@@ -502,8 +527,11 @@ def test_doctor_names_the_command_and_what_it_installed(machine, monkeypatch):
     assert "running" in checks.check_models(CONFIG).detail
     _stop(machine)
     assert "not running" in checks.check_models(CONFIG).detail
-    monkeypatch.setattr(CONFIG, "index_code", True)
-    assert "sources: [prose]" in checks.check_models(CONFIG).detail, "a folder of notes under git is one whose code is indexed"
+    (_git_folder(tmp_path, monkeypatch) / "main.py").write_text("x = 1\n", encoding="utf-8")
+    detail = checks.check_models(CONFIG).detail
+    assert "main.py" in detail and "sources: [prose]" in detail
+    monkeypatch.setenv("SILICA_INDEX_CODE", "1")
+    assert "SILICA_INDEX_CODE" in checks.check_models(CONFIG).detail and "sources:" not in checks.check_models(CONFIG).detail
 
 
 def test_the_command_asks_and_a_pipe_is_not_a_yes(machine, monkeypatch, capsys):

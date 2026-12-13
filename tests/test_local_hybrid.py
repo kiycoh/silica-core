@@ -38,6 +38,7 @@ def test_local_hybrid_drops_the_endpoint_and_binds_potion_on_code_alone(monkeypa
     from silica_core import embeddings
     from silica_core.config import CONFIG
     monkeypatch.setattr(CONFIG, "index_code", code)
+    monkeypatch.setenv("SILICA_INDEX_CODE", str(int(code)))
     monkeypatch.setattr(CONFIG, "embedding_base_url", "http://localhost:11434/v1")
     monkeypatch.setattr(CONFIG, "embedding_model", "nomic-embed-text")
     monkeypatch.setattr(CONFIG, "embedding_api_key", "the key of that endpoint")

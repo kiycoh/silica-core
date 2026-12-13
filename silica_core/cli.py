@@ -155,7 +155,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--extended", action="store_true", help="also serve the wikilink tools")
     s.add_argument("--retrieval", choices=("lexical", "local-hybrid"), default="lexical",
                    help="local-hybrid: index and vectors built in the background at start, with the models of `models install` "
-                        "in a folder of documents and a static one where code is indexed (needs [dense]); "
+                        "in a folder of documents and a static one in a folder of code (needs [dense]); "
                         "lexical: BM25 plus whatever SILICA_EMBEDDING_* names")
 
     s = sub.add_parser("doctor", help="check this install and this root")
