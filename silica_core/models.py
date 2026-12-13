@@ -170,14 +170,18 @@ def gpu() -> Gpu | None:
     return max(cards, key=lambda c: c.total_mib, default=None)
 
 
-def ready(port: int) -> bool:
-    """Whether the server answers with its model loaded: llama-server says 503 until then."""
+def _status(port: int) -> int | None:
+    """What `/health` says there: 503 while llama-server loads its model, 200 after, None when nobody answers."""
     import httpx
 
     try:
-        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code == 200
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code
     except httpx.HTTPError:
-        return False
+        return None
+
+
+def ready(port: int) -> bool:
+    return _status(port) == 200
 
 
 def _fetch(item: Download, to: Path) -> None:
@@ -268,8 +272,10 @@ def _first_answer(kind: str, entry: dict) -> None:
     import httpx
 
     deadline = time.monotonic() + _LOAD_S
-    while not ready(entry["port"]):
-        if time.monotonic() > deadline or (kind in _PROCESSES and _PROCESSES[kind].poll() is not None):
+    while (status := _status(entry["port"])) != 200:
+        # Our process gone and nobody at the port: it failed. Somebody there is another window's, still loading.
+        gone = status is None and kind in _PROCESSES and _PROCESSES[kind].poll() is not None
+        if gone or time.monotonic() > deadline:
             raise RuntimeError(f"the server did not start; see {_log(kind)}")
         time.sleep(0.1)
     for body in MODELS[kind].trial:

@@ -33,10 +33,11 @@ if os.environ.get("STAND_IN_DIES"):
 open(os.path.join(os.path.dirname(__file__), "started"), "a").write(json.dumps(sys.argv[1:]) + "\\n")
 class H(BaseHTTPRequestHandler):
     first_s = float(os.environ.get("STAND_IN_FIRST_S", 0))
-    def send(self, body):
+    loaded_at = time.time() + float(os.environ.get("STAND_IN_LOADS_S", 0))
+    def send(self, body, status=200):
         data = json.dumps(body).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def do_GET(self): self.send({{"status": "ok"}})
+        self.send_response(status); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def do_GET(self): self.send({{}}, 200 if time.time() >= H.loaded_at else 503)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(H.first_s); H.first_s = 0
@@ -368,6 +369,27 @@ def test_no_search_reaches_a_server_that_has_not_answered_yet(machine, folder_of
     assert time.monotonic() - started < 0.3
     _settle(machine)
     assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0] and CONFIG.rerank_base_url
+
+
+def test_a_window_whose_server_finds_the_port_taken_waits_for_the_other_windows(machine, monkeypatch):
+    """Two windows opened together start two servers, and the second exits while the first still loads its model."""
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    monkeypatch.setenv("STAND_IN_LOADS_S", "2")
+    entry = machine.installed()["rerank"]
+    machine.start("rerank", entry)
+    others = machine._PROCESSES.pop("rerank")
+    machine._SPAWNED.clear()
+    try:
+        while machine._status(entry["port"]) is None:
+            time.sleep(0.02)
+        _use(machine, "lexical")
+        _settle(machine)
+        assert machine._PROCESSES["rerank"].poll() is not None, "this window's own server found the port taken"
+        assert machine.waiting(machine.base_url(entry)) == ""
+    finally:
+        others.kill()
+        others.wait()
 
 
 def test_a_server_that_died_is_started_again_once_a_minute(machine, monkeypatch):
