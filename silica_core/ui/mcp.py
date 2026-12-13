@@ -110,6 +110,7 @@ def root_gate(retrieval: str):
     serves from then on."""
     from pathlib import Path
 
+    from silica_core import models
     from silica_core.config import CONFIG
     from silica_core.kernel.vault_manifest import initialised
 
@@ -126,6 +127,7 @@ def root_gate(retrieval: str):
         if not started:
             started = True
             configure_retrieval(retrieval)
+            models.use_installed()  # here and not at import: a folder that is not a root starts no GPU server
         return None
 
     return check

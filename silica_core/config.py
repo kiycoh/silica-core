@@ -108,6 +108,15 @@ class SilicaConfig:
     embedding_doc_prefix: str = _env("SILICA_EMBEDDING_DOC_PREFIX")
     embedding_query_prefix: str = _env("SILICA_EMBEDDING_QUERY_PREFIX")
 
+    # optional rerank pass over a search's fused sections (silica_core/rerank.py); off until asked for
+    rerank_base_url: str = _env("SILICA_RERANK_BASE_URL")
+    rerank_model: str = _env("SILICA_RERANK_MODEL", "bge-reranker-v2-m3")
+    # Sections sent per search: the default k=5 reranked from 4x as many, so a
+    # passage the fusion put at rank 6 to 20 can still surface. 20 windows of
+    # 800 characters cost 110 ms a call warm, 320 ms the first, with
+    # bge-reranker-v2-m3 Q8_0 on llama-server, 12 GB GPU (measured 2026-12-11).
+    rerank_pool: int = field(default_factory=lambda: int(os.getenv("SILICA_RERANK_POOL", "20")))
+
     # the optional REPL's model: "provider/model" or a bare id served by SILICA_PROVIDER_BASE_URL
     model: str = _env("SILICA_MODEL")
     provider_base_url: str = _env("SILICA_PROVIDER_BASE_URL")

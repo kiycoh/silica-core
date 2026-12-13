@@ -290,7 +290,8 @@ terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?
   drop of files never turns one search into a rebuild. `silica-core index`
   catches up; a cold index is always built first, there is nothing else to
   serve.
-- No memory lane, no second vault, no synthesis, no reranker on this path.
+- No memory lane, no second vault, no synthesis on this path; a reranker
+  only when the user names one (below).
 
 Why this shape (measured 2026-09-08 on 254 papers, 22 MB): document-level
 ranking alone found the right paper but not the passage; section-level alone
@@ -343,7 +344,26 @@ Text leaves the machine only for an endpoint that is not loopback, and only
 once `silica-core index --embed --allow-remote` has granted that host (kept in
 `~/.silica/embedding_consent.json`); until then the build refuses with
 `consent_required` and names the host, and a search reports it in `dense`
-and stays lexical. There is no reranker in the core.
+and stays lexical.
+
+Optional extension: the rerank pass, off until `SILICA_RERANK_BASE_URL`
+names a Jina/Cohere-shaped endpoint on loopback (llama-server with
+`--reranking`: base `http://127.0.0.1:<port>/v1`, posted to `<base>/rerank`
+with `{model, query, documents, top_n}`; `SILICA_RERANK_MODEL`, default
+`bge-reranker-v2-m3`). It reorders the first `SILICA_RERANK_POOL` (default
+20, never fewer than `k`) of the fused sections, each sent as `<stem> ›
+<heading>` and its 800-character window densest in the query's words, and
+`per_doc` and `k` then cut the new order. Only order and selection change:
+each hit's `score`, `matched_terms`, `coverage` and the reply's
+`terms_absent` read as without it, and a reranked hit carries
+`rerank_score`. The reply's `rerank` says `{"ran": true, "model", "pool"}`,
+or `{"ran": false, "why"}` with the fused order kept: an endpoint down, slow
+(10 s, and then off until the process restarts) or malformed, or a host that
+is not loopback, to which nothing is sent. `silica-core models install` puts
+one on a Linux machine with an NVIDIA GPU; the MCP server then starts it and
+uses it, unless `SILICA_RERANK_BASE_URL` is set or the folder's code is
+indexed. Off, the reply has no `rerank` key. A section no leg retrieved is
+never in the pool, so the pass cannot find what the search did not.
 
 ## 3. `silica_read` — a located slice, never a surprise
 

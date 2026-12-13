@@ -98,6 +98,29 @@ the tool description and the block `silica-core setup claude` writes say so. The
 contract, the reply shapes and the acceptance checks are in
 [TOOLS.md](TOOLS.md). Nothing needs an API key or a network.
 
+## Commands
+
+The five above, and these. `silica-core <command> --help` lists the options,
+and `--vault DIR` before the command names another root than the folder you are
+in. The Claude Code plugin alone puts no `silica-core` on your `PATH`: write
+`uv run --frozen --project <plugin folder> --extra mcp --extra dense` before it
+([which folder](#what-it-runs-reads-and-downloads)).
+
+| Command | What it does | To go back |
+|---|---|---|
+| `silica-core init` | adopts the folder: writes `vault.yaml`, and `.silicaignore` in a code repository, and builds the index under `~/.silica/index/` | [delete them](#uninstall) |
+| `silica-core setup <client>` | registers the MCP server in that client. `--list` names the clients, `--dry-run` shows the change and writes nothing | restore the `.bak.<date>` file it leaves beside the config. For `claude`: `claude mcp remove --scope user silica-core`, and delete the Silica block in `~/.claude/CLAUDE.md` |
+| `silica-core index` | brings the index up to date. A search does it by itself; this does it ahead. `--rebuild` starts from nothing | |
+| `silica-core index --embed` | also makes the vectors of the sections, with the model `SILICA_EMBEDDING_MODEL` names. For an endpoint on another machine, `--allow-remote` lets the text leave this one, and is remembered for that host | unset the variable; for the permission, delete `~/.silica/embedding_consent.json` |
+| `silica-core index --prune` | lists the indexes whose folder is gone and deletes nothing. `--prune --yes` deletes what it lists, `--prune --json` prints the list as JSON | `silica-core index` in the folder builds it again |
+| `silica-core import <file>` | writes the text of a PDF or an office file into a `.md` beside it; with MinerU, scans and images too | delete the `.md` |
+| `silica-core doctor` | checks this install and this folder: index, embedder, reranker, what it can convert. `--json` for a script | |
+| `silica-core models install` | downloads a reranker for an NVIDIA GPU, about 675 MB, and turns it on | [The reranker](#the-reranker) |
+| `silica-core mcp` | the MCP server, which your client starts. `--retrieval local-hybrid` adds a static model to the words, `--extended` adds the wikilink tools | |
+| `silica-core repl` | a small agent over the same tools, in the terminal. It needs `SILICA_MODEL` | |
+| `silica-core connect` | the bridge to the Obsidian app, with the `[connect]` extra | |
+| `silica-core update` | says whether a newer version is out and which command installs it; in a git checkout it pulls it. `--check` only looks | |
+
 ## Library
 
 ```python
@@ -219,6 +242,136 @@ summarize, compare, schematize and diagram from the indexed documents), and
 nothing else. Shell recipes,
 Docker and the REPL are in [public/harnesses.md](public/harnesses.md).
 
+## A stronger embedder and a reranker
+
+Off unless you set it up: if you run none of the commands below, search stays
+as it is. They are for questions asked in other words than the text's, on a
+machine with a GPU.
+
+**What is shown and what is not** (2026-12-13). Claude Haiku 5.5 answered 400
+questions over 100,019 passages, twice, with each setup. An answer counts when
+it quotes the right document.
+
+| Against the plugin as it ships | Right answers in 100 | |
+|---|---|---|
+| the embedder and the reranker together | 3.0 more, 95% interval 0.9 to 5.1 | shown |
+| the reranker alone | 1.8 more, 95% interval -0.1 to 3.7 | not shown |
+
+On code the reranker alone is not shown to help either, and it stays off in
+folders whose code is indexed.
+
+### The reranker
+
+It reads the question and each of the first 20 passages together and reorders
+them.
+
+**Install it, and turn it on.** On Linux x86-64 with an NVIDIA GPU:
+
+```bash
+silica-core models install
+```
+
+It names the GPU and its free memory, says what it downloads, and asks before
+it does: 39 MB for the official Vulkan build of
+[llama.cpp](https://github.com/ggml-org/llama.cpp) and 636 MB for
+`bge-reranker-v2-m3`, both checked by checksum, into `~/.silica/models`. Then
+it starts the server and tries it. The first answer ever takes longer, 13.5 s
+on our machine, while the driver prepares the card. From the next session every
+`silica-core mcp` server, the Claude Code plugin's included, starts the
+reranker and uses it. `silica-core search` in a shell does not. Run again, the
+command downloads nothing and only tries the server.
+
+```bash
+silica-core models install --yes              # download without asking
+silica-core models install --device Vulkan0   # another card, by llama.cpp's name; only NVIDIA ones were tried
+```
+
+**Without a GPU** it says `no NVIDIA GPU found: nothing was installed, search
+stays as it is`. With under 600 MiB of GPU memory free it stops before
+downloading, too.
+
+**See whether it is on.** `silica-core doctor` has a `reranker` line: `off`,
+`installed, not running; the plugin starts it`, or `installed, answering on port
+12410`. What a search used is in its own reply:
+
+- `rerank`: `{"ran": true, ...}`, or `{"ran": false, "why": ...}` with the order it would have had without. No `rerank` at all means the reranker is off.
+- `dense`: whether the vectors took part. `doctor` speaks of the embedder named in `SILICA_EMBEDDING_*`, not of the plugin's own.
+
+**What it holds.** One server for the whole machine, on port 12410, with under
+600 MiB of GPU memory. It keeps running when the session ends. After 15 minutes
+without a search it gives the memory back, down to about 30 MiB, and the next
+search takes about 2 s instead of 0.2. The first search of a session that finds
+the server off keeps the old order and says so; a few seconds later the
+searches are reranked.
+
+**After a driver update** the card may have to prepare again. The first
+reranked search then waits 10 s and keeps the old order, and the reply says
+`the reranker took more than 10 s and is off until restart`. It is off for that
+session; the next one should have it back.
+
+**Turn it off and keep the files.** There is no command for it. Delete the
+record of the installation, and the next session does not use the reranker:
+
+```bash
+rm ~/.silica/models.json
+```
+
+`silica-core models install` turns it on again, with nothing to download.
+
+**Remove it.** Stop the server, then delete the record and the two downloads.
+Not the whole `~/.silica/models`: silica-agent keeps a model of its own there.
+
+```bash
+pkill -f -- '--port 12410 --device'
+rm ~/.silica/models.json
+rm -r ~/.silica/models/*-llama-b*-vulkan-x64.tar.gz ~/.silica/models/*-bge-reranker-v2-m3-*.gguf
+```
+
+**On another machine, or with a server of your own,** start it by hand:
+
+```bash
+llama-server -m bge-reranker-v2-m3-Q8_0.gguf --reranking --host 127.0.0.1 --port 1241 -b 1024 -ub 1024
+```
+
+and name it in `~/.silica/.env`, which the CLI and every MCP server read when they
+start, the Claude Code plugin's too:
+
+```bash
+SILICA_RERANK_BASE_URL=http://127.0.0.1:1241/v1
+```
+
+It is then the one used, in shell searches and in code folders as well, and
+`models install` leaves it alone. Delete the line to turn it off. Only a server
+on this machine works: another address is refused.
+
+### The embedder
+
+EmbeddingGemma 2 needs a server with an OpenAI-compatible
+`/v1/embeddings`. silica-core does not ship one: we ran the model with
+`sentence-transformers`. llama.cpp's official build b13171 gives the same
+vectors (2026-12-13); build 10053 could not load the model. With one running,
+add these lines, the trailing spaces included, and build the vectors:
+
+```bash
+SILICA_EMBEDDING_BASE_URL=http://127.0.0.1:1240/v1
+SILICA_EMBEDDING_MODEL=embeddinggemma-2
+SILICA_EMBEDDING_DOC_PREFIX="title: none | text: "
+SILICA_EMBEDDING_QUERY_PREFIX="task: search result | query: "
+```
+
+```bash
+silica-core index --embed   # again when files change: a search does not embed them by itself
+```
+
+To go back, delete the four lines: the search is lexical again.
+
+The Claude Code plugin and the entries `silica-core setup` writes do not use
+this embedder: they start with `--retrieval local-hybrid`, which is
+`potion-retrieval-32M` in the server process whatever these lines say. To use
+Gemma 2 from a client, register `silica-core mcp` without that option, and in
+Claude Code do so in place of the plugin. An installed reranker works there too,
+and that is the pair of the table above.
+
 ## How the Claude Code plugin works
 
 In Claude Code the plugin is all you need: it brings its own server and the
@@ -272,7 +425,8 @@ one sends your files, prompts or conversation anywhere.
   packages pinned in `uv.lock` from PyPI (and a Python build if the machine
   has no Python 3.11 or newer), and the server downloads the
   `potion-retrieval-32M` model from Hugging Face. Nothing else is
-  downloaded.
+  downloaded. If you ran `silica-core models install`, it also starts
+  [that reranker](#the-reranker).
 - **Indexing.** In a folder that isn't indexed yet, the mod shows an
   **Index** button above the prompt; `/silica-init` does the same. Either one
   runs `uv run --frozen --project <plugin folder> --extra mcp --extra dense

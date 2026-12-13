@@ -82,6 +82,13 @@ def _print_prune(plan: dict, removing: bool) -> None:
         print(f"could not remove: {r['name']}  {r['root'] or '(no marker)'}  {r['error']}")
 
 
+def _asked(question: str) -> bool:
+    if not sys.stdin.isatty():
+        print("not a terminal, so nobody can answer: --yes downloads without asking")
+        return False
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
 def _parser() -> argparse.ArgumentParser:
     from silica_core._version import __version__
 
@@ -155,6 +162,11 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init", help="adopt this folder: ignore file, write_dir, first index")
 
+    s = sub.add_parser("models", help="install the local reranker (needs an NVIDIA GPU)")
+    s.add_argument("action", choices=("install",))
+    s.add_argument("--yes", action="store_true", help="download without asking")
+    s.add_argument("--device", default="", metavar="NAME", help="the card by llama.cpp's name, e.g. Vulkan0 (default: the NVIDIA one)")
+
     s = sub.add_parser("setup", help="register the MCP server in a client")
     s.add_argument("client", nargs="?", default="", metavar="CLIENT",
                    help="claude, codex, cursor, zed, goose, … — `silica-core setup --list` names them all")
@@ -187,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "update":
         from silica_core.update import update as run_update
         return run_update(check_only=a.check)
+    if a.cmd == "models":
+        from silica_core import models
+        return models.install(ask=(lambda question: True) if a.yes else _asked, device=a.device)
     root = _bind_root(a.vault)
     import silica_core.core as core
 
