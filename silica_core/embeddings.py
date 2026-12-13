@@ -411,10 +411,17 @@ def stamp() -> int:
         return 0
 
 
+def _maps() -> list[Path]:
+    """Every model's map in the index. Not `embed*.json`: silica-agent keeps its notes' vectors in `embeddings.json`
+    of the same folder, 15 MB on a vault of 3,499 documents, and they are not this store's to read or to change."""
+    folder = _paths.index_dir()
+    return [folder / "embed.json", *sorted(folder.glob("embed-*.json"))]
+
+
 def other_models() -> list[str]:
     """The models whose vectors are beside this one's in the index."""
     mine = _meta_path()
-    owners = [_owner(path) for path in sorted(mine.parent.glob("embed*.json")) if path != mine]
+    owners = [_owner(path) for path in _maps() if path != mine]
     return [model for model, _prefix in filter(None, owners)]
 
 
@@ -634,7 +641,7 @@ def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:
     already at these offsets keeps its rows, and `offsets_of`, which reads the
     note, runs only for a note the store holds. Dropped rows stay in
     `embed.q8` until that build copies only the kept ones."""
-    for path in _paths.index_dir().glob("embed*.json"):
+    for path in _maps():
         try:
             meta = orjson.loads(path.read_bytes())
         except (OSError, ValueError):  # a map `load` refuses too: no row to drop

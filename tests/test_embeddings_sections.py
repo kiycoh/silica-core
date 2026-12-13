@@ -403,6 +403,19 @@ def test_each_model_keeps_its_own_vectors_beside_the_others(root, tmp_path, monk
     assert embeddings.other_models() == ["vendor/another model"]
 
 
+def test_the_apps_own_embeddings_are_not_taken_for_a_models_vectors(root, tmp_path):
+    """silica-agent keeps its notes' vectors in `embeddings.json` of the same folder."""
+    from silica_core import embeddings
+
+    root.build_index(embed=True)
+    theirs = tmp_path / ".idx" / "embeddings.json"
+    theirs.write_text('{"model": "theirs", "docs": {"a.md": {"offsets": [99]}}}', encoding="utf-8")
+    before = theirs.read_bytes()
+    assert embeddings.other_models() == []
+    embeddings.forget({"a.md"}, lambda rel: [0])
+    assert theirs.read_bytes() == before
+
+
 def test_another_document_prefix_is_another_store(root, monkeypatch):
     from silica_core import embeddings
     from silica_core.config import CONFIG
