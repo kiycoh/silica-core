@@ -61,7 +61,7 @@ class Model(NamedTuple):
     needs_mib: int  # of GPU memory
     flags: tuple[str, ...]
     path: str
-    trial: tuple[dict, ...]  # what a search and a build ask at their largest, so that the driver compiles all of it
+    trial: tuple[dict, ...]  # the largest request a search or a build makes, then one of each size (_each_size)
 
 
 # A bNNNN build: llama.cpp's stable releases carry no binaries (v1.1.1, 2026-12-04).
@@ -75,6 +75,21 @@ RUNTIMES = {
         "llama.cpp b13171, official macOS build, MIT", _RELEASE + "macos-arm64.tar.gz",
         "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b", 17_281_988)}
 _PASSAGE = "A creditor may object to the plan within thirty days of its publication. "
+
+
+def _each_size(most: int, own: int) -> list[str]:
+    """Texts that make requests of 4, 5, 8, 9, 16, 17 ... `most` tokens, `own`
+    of which the model adds itself; "a" is one token to both.
+
+    The driver compiles a request's programs when it first sees one of its size,
+    and the sizes part at the powers of two (measured 2026-12-13 on b13171 and
+    driver 595.112, request by request up to 3,296 tokens). With the largest
+    tried alone, the first question of 32 tokens took 15.7 s, past the 10 s a
+    search waits."""
+    edges = [edge + over for edge in (2 ** n for n in range(2, 13)) if edge <= most for over in (0, 1)]
+    return [" ".join(["a"] * (tokens - own)) for tokens in edges if own < tokens <= most]
+
+
 # The names `models.json` records them under.
 MODELS = {
     "embed": Model(
@@ -87,7 +102,7 @@ MODELS = {
         # past it are shortened (embeddings._post). 8,192, the model's own limit, held 1,801 MiB against 1,099 and
         # made a build no faster (2026-12-13).
         ("--embeddings", "-c", "16384", "-b", "4096", "-ub", "4096", "-np", "4"),
-        "/embeddings", ({"input": [_PASSAGE * 80] * 16}, {"input": ["when may a creditor object"]})),
+        "/embeddings", ({"input": [_PASSAGE * 80] * 16}, *({"input": [text]} for text in _each_size(4096, own=2)))),
     "rerank": Model(
         Download("bge-reranker-v2-m3, Apache 2.0",
                  "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/"
@@ -97,7 +112,8 @@ MODELS = {
         12410, 600,
         # a question and its passage go in one pass, and the default 512 tokens refuse a long pair
         ("--reranking", "-b", "1024", "-ub", "1024"),
-        "/rerank", ({"query": "when may a creditor object", "documents": [_PASSAGE * 11] * 20},))}
+        "/rerank", ({"query": "when may a creditor object", "documents": [_PASSAGE * 11] * 20},
+                    *({"query": "a", "documents": [text]} for text in _each_size(1024, own=4))))}
 # What the embedder answers to in an index, and what its card wants in front of a section and of a question. The name
 # the README gave it before this command did: vectors made with a server of the user's own stay good.
 EMBEDDING_MODEL, DOC_PREFIX, QUERY_PREFIX = "embeddinggemma-2", "title: none | text: ", "task: search result | query: "
@@ -258,13 +274,19 @@ def start(kind: str, entry: dict) -> None:
         _SPAWNED[kind] = time.monotonic()
         log = _log(kind)
         log.parent.mkdir(parents=True, exist_ok=True)
+        # What the NVIDIA driver compiled, a minute's work, in a folder of this server's own. In ~/.cache/nvidia each
+        # process up at the same time gets a file by its turn: at the second start the two servers had swapped theirs and
+        # compiled it all again, and where ~/.cache is missing nothing is saved (both measured 2026-12-13).
+        compiled = folder() / "driver-cache" / kind
+        compiled.mkdir(parents=True, exist_ok=True)
         with log.open("wb") as out:
             _PROCESSES[kind] = subprocess.Popen(
                 [entry["binary"], "-m", entry["model"], *MODELS[kind].flags, "--host", "127.0.0.1", "--port", str(entry["port"]),
                  "--device", entry["device"], "-ngl", "99",
                  # a server with no chat gains nothing from the prompt cache, 8 GiB of RAM by default
                  "--cache-ram", "0", "--sleep-idle-seconds", str(_SLEEP_AFTER_S)],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                env={**os.environ, "__GL_SHADER_DISK_CACHE_PATH": str(compiled)})
 
 
 def _first_answer(kind: str, entry: dict) -> None:
@@ -409,7 +431,7 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
                    for kind, model in MODELS.items()}
         for kind, entry in entries.items():
             start(kind, entry)
-        print("Trying them; the first time the card takes up to a minute to prepare.", flush=True)
+        print("Trying them; the first time the card takes a minute or two to prepare.", flush=True)
         for kind, entry in entries.items():
             _first_answer(kind, entry)
         sections, reordered = _timed(entries)
@@ -420,17 +442,18 @@ def install(ask: Callable[[str], bool], device: str = "") -> int:
             process.wait()
         print(f"not installed: {e}")
         return 1
-    print(f"Ready: {sections:,.0f} sections embedded a second, 20 passages reordered in {reordered:,.0f} ms. The Claude Code "
+    print(f"Ready: {sections:,.0f} sections of 1,500 characters embedded a second, 20 passages reordered in {reordered:,.0f} ms. The Claude Code "
           "plugin uses them from the next session, in folders that hold no source code.")
     return 0
 
 
 def _timed(entries: dict[str, dict]) -> tuple[float, float]:
-    """Long sections embedded in a second, and the milliseconds a search's
-    passages take: through the code a search runs, so a malformed answer fails here."""
+    """Sections of 1,500 characters, the mean of a folder of statutes, embedded
+    in a second, and the milliseconds a search's passages take: through the code
+    a search runs, so a malformed answer fails here."""
     from silica_core import embeddings, rerank
 
-    texts, passages = MODELS["embed"].trial[0]["input"], MODELS["rerank"].trial[0]["documents"]
+    texts, passages = [_PASSAGE * 21] * 64, MODELS["rerank"].trial[0]["documents"]
     before = CONFIG.embedding_base_url, CONFIG.embedding_model
     CONFIG.embedding_base_url, CONFIG.embedding_model = base_url(entries["embed"]), EMBEDDING_MODEL
     CONFIG.rerank_base_url = base_url(entries["rerank"])

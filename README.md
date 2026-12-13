@@ -380,8 +380,8 @@ the next search takes about 2 s instead of 0.2.
 
 No search waits for a server that is still starting. Each session first asks
 both servers once by itself; until they answer, searches go on without them and
-say so. The first time ever, and after a driver update, the card takes up to a
-minute to prepare. A server that does not start, for instance because another
+say so. The first time ever, and after a driver update, the card takes a minute or
+two to prepare: measured, 62 s for the embedder and 22 for the reranker. A server that does not start, for instance because another
 program filled the card, is tried again a minute later.
 
 ### Turn them off or remove them
@@ -399,7 +399,7 @@ To remove them, also stop the servers and delete the downloads. Not the whole
 
 ```bash
 pkill -f -- '--port 1241[01] --device'
-rm -r ~/.silica/models/*-llama-b*.tar.gz ~/.silica/models/*-bge-reranker-v2-m3-*.gguf ~/.silica/models/*-embeddinggemma-2-*.gguf
+rm -r ~/.silica/models/driver-cache ~/.silica/models/*-llama-b*.tar.gz ~/.silica/models/*-bge-reranker-v2-m3-*.gguf ~/.silica/models/*-embeddinggemma-2-*.gguf
 ```
 
 ### With servers of your own

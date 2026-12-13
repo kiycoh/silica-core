@@ -441,6 +441,15 @@ def test_a_window_whose_server_finds_the_port_taken_waits_for_the_other_windows(
         others.wait()
 
 
+def test_each_server_keeps_what_the_driver_compiled_in_a_folder_of_its_own(machine, monkeypatch):
+    """In the user's one, two servers up together swapped files at the second start and compiled everything again, 60 s."""
+    real, given = machine.subprocess.Popen, []
+    monkeypatch.setattr(machine.subprocess, "Popen", lambda *a, **kw: given.append(kw.get("env")) or real(*a, **kw))
+    machine.install(ask=lambda question: True)
+    folders = {env["__GL_SHADER_DISK_CACHE_PATH"] for env in given if env}
+    assert len(folders) == 2 and all(Path(folder).is_dir() and Path(folder).is_relative_to(machine.folder()) for folder in folders)
+
+
 def test_a_server_that_died_is_started_again_once_a_minute(machine, monkeypatch):
     from silica_core import embeddings, rerank
 
@@ -584,6 +593,19 @@ def test_the_first_answer_ever_may_take_longer_than_a_search_waits(machine, monk
     monkeypatch.setenv("STAND_IN_FIRST_S", "1")
     assert machine.install(ask=lambda question: True) == 0, capsys.readouterr().out
     assert machine.installed()
+
+
+@pytest.mark.parametrize("kind, most, own", [("embed", 4096, 2), ("rerank", 1024, 4)])
+def test_the_trial_asks_one_request_of_every_size_the_driver_compiles_apart(kind, most, own):
+    """With the largest alone tried, the first question of 32 tokens waited 15.7 s on the real card (2026-12-13)."""
+    from silica_core import models
+
+    model = models.MODELS[kind]
+    assert str(most) == model.flags[model.flags.index("-ub") + 1], "up to the server's batch"
+    asked = {len(text.split()) + own for body in model.trial[1:] for text in body.get("documents") or body["input"]}
+    for edge in (8, 16, 32, 64, 128, 256, 512):
+        assert {edge, edge + 1} <= asked
+    assert most in asked and max(asked) == most, "one token more is refused"
 
 
 def test_a_trial_that_fails_leaves_no_server_and_no_record(machine, monkeypatch, capsys):
