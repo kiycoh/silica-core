@@ -192,7 +192,8 @@ def _status(port: int) -> int | None:
     import httpx
 
     try:
-        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code
+        # trust_env: httpx sends 127.0.0.1 to HTTP_PROXY as well, and a proxy has no server of ours behind it
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0, trust_env=False).status_code
     except httpx.HTTPError:
         return None
 
@@ -302,7 +303,8 @@ def _first_answer(kind: str, entry: dict) -> None:
             raise RuntimeError(f"the server did not start; see {_log(kind)}")
         time.sleep(0.1)
     for body in MODELS[kind].trial:
-        httpx.post(base_url(entry) + MODELS[kind].path, json=body, timeout=_FIRST_ANSWER_S).raise_for_status()
+        httpx.post(base_url(entry) + MODELS[kind].path, json=body, timeout=_FIRST_ANSWER_S,
+                   trust_env=False).raise_for_status()
 
 
 def use_installed(embedder: bool) -> None:

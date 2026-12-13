@@ -331,7 +331,9 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     read = 10.0 if len(texts) == 1 and models.is_ours(base) else 120.0
     headers = {"Authorization": f"Bearer {CONFIG.embedding_api_key}"} if CONFIG.embedding_api_key else {}
     out: list[list[float]] = []
-    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=read, write=10.0, pool=5.0), headers=headers) as client:
+    # A server on this machine is asked directly: httpx sends 127.0.0.1 to HTTP_PROXY too, unless NO_PROXY names it
+    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=read, write=10.0, pool=5.0), headers=headers,
+                      trust_env=remote_host() is not None) as client:
         for i in range(0, len(texts), _BATCH):
             try:
                 out.extend(_post(client, base, texts[i:i + _BATCH]))

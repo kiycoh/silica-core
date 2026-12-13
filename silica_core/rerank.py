@@ -53,7 +53,8 @@ def refused_host() -> str | None:
 def _post(url: str, body: dict) -> Any:
     import httpx
 
-    r = httpx.post(url, json=body, timeout=_TIMEOUT_S)
+    # trust_env: httpx would send even 127.0.0.1 to HTTP_PROXY, and only this machine may read the passages
+    r = httpx.post(url, json=body, timeout=_TIMEOUT_S, trust_env=False)
     r.raise_for_status()
     return r.json()
 
