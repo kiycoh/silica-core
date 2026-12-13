@@ -324,9 +324,12 @@ read and rewritten as `embed.q8` without re-embedding). The leg is the user's ca
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
-run while the search stayed lexical: `off` (no embedder named),
+run while the search stayed lexical: `off` (no embedder named, or, under
+`--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
+says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval
-local-hybrid`, what the plugin and `silica-core setup` run, potion in-process, lexical meanwhile;
+local-hybrid`, what the plugin and `silica-core setup` run, with the models of
+`silica-core models install` in a folder of documents and potion in-process where code is indexed, lexical meanwhile;
 when they are already on disk and only have to be loaded, a start's first searches wait for them, 3 s in all),
 `no_vectors` (run `silica-core index --embed`), `consent_required` (the host
 below), `failed` (what the endpoint or the warm-up answered, in `hint`).
