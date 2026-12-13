@@ -1,21 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
-"""`silica-core models install`: the reranker on this machine's GPU, behind one
-command that says what it downloads and asks.
+"""`silica-core models install`: the embedder and the reranker on this machine's
+GPU, behind one command that says what it downloads and asks.
 
-llama.cpp runs it, in a process of its own, one for the machine: loaded inside
-this process it would be a copy of the weights for each open client, fetched
-at somebody's first search without a question. The build and the weights are
-pinned by checksum, because the rankings were measured on these weights and the
-build runs with the user's rights.
+llama.cpp runs them, each in a process of its own, one for the machine: loaded
+inside this process they would be a copy of the weights for each open client,
+fetched at somebody's first search without a question. The build and the weights
+are pinned by checksum, because the rankings were measured on these weights and
+the build runs with the user's rights.
+
+Both or neither: the two together were shown to help and the reranker alone was
+not (400 questions over 100,019 passages, 2026-12-13).
 
 What was installed is recorded in `models.json` and not in `~/.silica/.env`:
-silica-agent reads that file too, and its own reranker would change with it.
+silica-agent reads that file too, and its own models would change with it.
 
-NVIDIA on Linux x86-64 only, the one machine this was tried on (2026-12-13).
-Another card runs when the user names it with `--device`, and never by default:
-on a laptop without a GPU llama.cpp lists the integrated one, alone.
+Never on the processor. On Linux x86-64 the card is the NVIDIA one; another runs
+when the user names it with `--device`, and never by default: on a laptop
+without a GPU llama.cpp lists the integrated one, alone. On an Apple Silicon Mac
+it is Metal's, and that was never run on a real one (2026-12-13).
 """
 from __future__ import annotations
 
@@ -50,24 +54,58 @@ class Gpu(NamedTuple):
     free_mib: int
 
 
+class Model(NamedTuple):
+    weights: Download
+    port: int
+    needs_mib: int  # of GPU memory
+    flags: tuple[str, ...]
+    path: str
+    trial: tuple[dict, ...]  # what a search and a build ask at their largest, so that the driver compiles all of it
+
+
 # A bNNNN build: llama.cpp's stable releases carry no binaries (v1.1.1, 2026-12-04).
-RUNTIME = Download(
-    "llama.cpp b13171, official Vulkan build, MIT",
-    "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-vulkan-x64.tar.gz",
-    "40233e459624654c2d05cc4e43df51c3072be4ac255e3d83e69380fe1a2708b0", 38_700_000)
-RERANKER = Download(
-    "bge-reranker-v2-m3, Apache 2.0",
-    "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/"
-    "3093af03b1a635e67b084b1d8c03c5f5e020fd05/bge-reranker-v2-m3-Q8_0.gguf",
-    "a43c7c9b11a4c1517e5bf95151960e1621d1b72f7a493364b01e386cf1aaa1d3", 635_676_416)
-PORT = 12410
-# The server held 345 MiB on this build and 556 on a CUDA one (2026-12-13).
-_NEEDS_MIB = 600
+_RELEASE = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-"
+RUNTIMES = {
+    ("linux", "x86_64"): Download(
+        "llama.cpp b13171, official Vulkan build, MIT", _RELEASE + "ubuntu-vulkan-x64.tar.gz",
+        "40233e459624654c2d05cc4e43df51c3072be4ac255e3d83e69380fe1a2708b0", 36_947_787),
+    # Not the Intel Mac's: that build has no Metal, and the models would run on the processor.
+    ("darwin", "arm64"): Download(
+        "llama.cpp b13171, official macOS build, MIT", _RELEASE + "macos-arm64.tar.gz",
+        "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b", 17_281_988)}
+_PASSAGE = "A creditor may object to the plan within thirty days of its publication. "
+# The names `models.json` records them under.
+MODELS = {
+    "embed": Model(
+        Download("EmbeddingGemma 2, Apache 2.0",
+                 "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/"
+                 "6ea3e3a309d12a4779cfda98b8c19800d2d5da71/embeddinggemma-2-Q8_0.gguf",
+                 "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135", 309_855_456),
+        12411, 1100,
+        # Four texts at once, 4,096 tokens each: a section of 6,000 characters of prose is under 2,000, and the few
+        # past it are shortened (embeddings._post). 8,192, the model's own limit, held 1,801 MiB against 1,099 and
+        # made a build no faster (2026-12-13).
+        ("--embeddings", "-c", "16384", "-b", "4096", "-ub", "4096", "-np", "4"),
+        "/embeddings", ({"input": [_PASSAGE * 80] * 16}, {"input": ["when may a creditor object"]})),
+    "rerank": Model(
+        Download("bge-reranker-v2-m3, Apache 2.0",
+                 "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/"
+                 "3093af03b1a635e67b084b1d8c03c5f5e020fd05/bge-reranker-v2-m3-Q8_0.gguf",
+                 "a43c7c9b11a4c1517e5bf95151960e1621d1b72f7a493364b01e386cf1aaa1d3", 635_676_416),
+        # The server held 345 MiB on this build and 556 on a CUDA one (2026-12-13).
+        12410, 600,
+        # a question and its passage go in one pass, and the default 512 tokens refuse a long pair
+        ("--reranking", "-b", "1024", "-ub", "1024"),
+        "/rerank", ({"query": "when may a creditor object", "documents": [_PASSAGE * 11] * 20},))}
+# What the embedder answers to in an index, and what its card wants in front of a section and of a question. The name
+# the README gave it before this command did: vectors made with a server of the user's own stay good.
+EMBEDDING_MODEL, DOC_PREFIX, QUERY_PREFIX = "embeddinggemma-2", "title: none | text: ", "task: search result | query: "
+USE_POLICY = "https://ai.google.dev/gemma/prohibited_use_policy"
+
 _LOAD_S = 60.0
-# On a machine that never ran it the driver compiles its shaders at the first
-# request and keeps them on disk: 13.5 s, then 0.2 (2026-12-13), and a search
-# waits 10. shortcut: a driver update empties that cache, and the first session
-# after it loses the reranker and says so; warm up in `start` if it is reported.
+# On a machine that never ran them the driver compiles its shaders at the first
+# requests and keeps them on disk, in one cache with a display and another
+# without: 13.5 s for the reranker, then 0.2 (2026-12-13).
 _FIRST_ANSWER_S = 120.0
 # After this long without a search the server gives the card back, 374 MiB to
 # 28, and the next search takes 2 s instead of 0.2 (2026-12-13). 15 minutes: a
@@ -75,9 +113,26 @@ _FIRST_ANSWER_S = 120.0
 _SLEEP_AFTER_S = 900
 _RESPAWN_S = 60.0
 
-_PROCESS: subprocess.Popen | None = None
-_spawned_at: float | None = None
+_PROCESSES: dict[str, subprocess.Popen] = {}  # by model, those this process started
+_SPAWNED: dict[str, float] = {}
 _SPAWN = threading.Lock()
+
+
+class _Held(NamedTuple):
+    why: str
+    failed_at: float | None  # None while it is being brought up
+
+
+# The servers this process sends nothing to yet, by address: one that has not
+# answered it once. `/health` says 200 while the driver still compiles, so the
+# first search of a session waited its 10 s and lost the reranker (2026-12-13).
+_HELD: dict[str, _Held] = {}
+_BRINGING: dict[str, threading.Thread] = {}
+_BRING = threading.Lock()
+
+
+def _system() -> tuple[str, str]:
+    return sys.platform, platform.machine()
 
 
 def folder() -> Path:
@@ -88,13 +143,15 @@ def _record() -> Path:
     return _paths._SILICA_HOME / "models.json"
 
 
-def installed() -> dict | None:
-    """The reranker `install` recorded, while its files are there."""
+def installed() -> dict[str, dict] | None:
+    """What `install` recorded, by model, while every file of both is there."""
     try:
-        entry = orjson.loads(_record().read_bytes())["rerank"]
-        return entry if Path(entry["binary"]).is_file() and Path(entry["model"]).is_file() else None
+        record = orjson.loads(_record().read_bytes())
+        entries = {kind: record[kind] for kind in MODELS}
+        there = all(Path(entry[file]).is_file() for entry in entries.values() for file in ("binary", "model"))
+        return entries if there else None
     except (OSError, ValueError, KeyError, TypeError):
-        return None  # never installed, or deleted by hand: the search is the one without it
+        return None  # never installed, or deleted by hand: the search is the one without them
 
 
 def base_url(entry: dict) -> str:
@@ -113,12 +170,12 @@ def gpu() -> Gpu | None:
     return max(cards, key=lambda c: c.total_mib, default=None)
 
 
-def ready(port: int | None = None) -> bool:
+def ready(port: int) -> bool:
     """Whether the server answers with its model loaded: llama-server says 503 until then."""
     import httpx
 
     try:
-        return httpx.get(f"http://127.0.0.1:{port or PORT}/health", timeout=2.0).status_code == 200
+        return httpx.get(f"http://127.0.0.1:{port}/health", timeout=2.0).status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -148,160 +205,233 @@ def _path(item: Download) -> Path:
 
 
 def _binary() -> Path | None:
-    return next(iter(_path(RUNTIME).glob("*/llama-server")), None)
+    return next(iter(_path(RUNTIMES[_system()]).glob("*/llama-server")), None)
 
 
 def _unpack() -> None:
     """The runtime, downloaded and unpacked. In a folder beside its own until it
     is whole: half an archive has a llama-server too, without its libraries."""
+    runtime = RUNTIMES[_system()]
     with tempfile.TemporaryDirectory(dir=folder()) as scratch:
         archive, unpacked = Path(scratch, "archive"), Path(scratch, "unpacked")
-        _fetch(RUNTIME, archive)
+        _fetch(runtime, archive)
         with tarfile.open(archive) as t:
             t.extractall(unpacked, filter="data")
-        unpacked.replace(_path(RUNTIME))
+        unpacked.replace(_path(runtime))
+
+
+def _listed(binary: Path) -> list[str]:
+    """The cards llama.cpp sees, one `name: description (memory)` each."""
+    said = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, timeout=60)
+    return [line.strip() for line in (said.stdout + said.stderr).splitlines() if " MiB free)" in line]
 
 
 def _device(binary: Path, card: Gpu | None, named: str) -> str:
     """llama.cpp's name for `card`, or the `named` one if it lists it. Its own
     default spreads over what it finds, an integrated card included."""
-    said = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, timeout=60)
-    listed = [line.strip() for line in (said.stdout + said.stderr).splitlines() if " MiB free)" in line]
+    listed = _listed(binary)
     for line in listed:
         name, _, what = line.partition(":")
         if name == named if named else card is not None and card.name in what:
             return name
     raise RuntimeError(f"llama.cpp does not list {named or (card and card.name)}. "
                        + ("It lists, and --device takes the name before the colon:\n  " + "\n  ".join(listed) if listed
-                          else "It lists no card: is the Vulkan driver installed?"))
+                          else "It lists no card: is its driver installed?"))
 
 
-def start(entry: dict) -> None:
+def _log(kind: str) -> Path:
+    return _paths._SILICA_HOME / "logs" / f"{kind}-server.log"
+
+
+def start(kind: str, entry: dict) -> None:
     """Spawn the server unless it answers. Detached, with a log: it outlives this
     process, and the next one finds it up. Two at once are harmless, since the
     second finds the port taken and exits."""
-    global _PROCESS, _spawned_at
     with _SPAWN:
-        if ready(entry["port"]) or (_spawned_at is not None and time.monotonic() - _spawned_at < _RESPAWN_S):
+        if ready(entry["port"]) or (kind in _SPAWNED and time.monotonic() - _SPAWNED[kind] < _RESPAWN_S):
             return
-        _spawned_at = time.monotonic()
-        log = _paths._SILICA_HOME / "logs" / "rerank-server.log"
+        _SPAWNED[kind] = time.monotonic()
+        log = _log(kind)
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("wb") as out:
-            _PROCESS = subprocess.Popen(
-                [entry["binary"], "-m", entry["model"], "--reranking", "--host", "127.0.0.1", "--port", str(entry["port"]),
+            _PROCESSES[kind] = subprocess.Popen(
+                [entry["binary"], "-m", entry["model"], *MODELS[kind].flags, "--host", "127.0.0.1", "--port", str(entry["port"]),
                  "--device", entry["device"], "-ngl", "99",
-                 # a question and its passage go in one pass, and the default 512 tokens refuse a long pair
-                 "-b", "1024", "-ub", "1024",
                  # a server with no chat gains nothing from the prompt cache, 8 GiB of RAM by default
                  "--cache-ram", "0", "--sleep-idle-seconds", str(_SLEEP_AFTER_S)],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
-def _wait_ready(entry: dict) -> None:
+def _first_answer(kind: str, entry: dict) -> None:
+    """Return once the server has answered its trial, however long the driver
+    takes to prepare the card; raise when it does not."""
+    import httpx
+
     deadline = time.monotonic() + _LOAD_S
     while not ready(entry["port"]):
-        if time.monotonic() > deadline or (_PROCESS is not None and _PROCESS.poll() is not None):
-            raise RuntimeError(f"the server did not start; see {_paths._SILICA_HOME / 'logs' / 'rerank-server.log'}")
+        if time.monotonic() > deadline or (kind in _PROCESSES and _PROCESSES[kind].poll() is not None):
+            raise RuntimeError(f"the server did not start; see {_log(kind)}")
         time.sleep(0.1)
+    for body in MODELS[kind].trial:
+        httpx.post(base_url(entry) + MODELS[kind].path, json=body, timeout=_FIRST_ANSWER_S).raise_for_status()
 
 
-def use_installed() -> threading.Thread | None:
-    """Point the rerank pass at the installed server and start it in the
-    background. Left alone: a reranker the user named, and a folder whose code
-    is indexed, where this one was not shown to help."""
-    entry = installed()
-    if entry is None or CONFIG.rerank_base_url.strip() or CONFIG.index_code:
-        return None
-    CONFIG.rerank_base_url = base_url(entry)
-    return restart_if_ours()
+def use_installed(embedder: bool) -> None:
+    """Point the search at the installed servers and bring them up in the
+    background; the embedder only in the mode that builds the vectors by itself.
+    Left alone: a model the user named, and a folder whose code is indexed,
+    where neither was shown to help."""
+    entries = installed()
+    if entries is None or CONFIG.index_code:
+        return
+    if embedder and not CONFIG.embedding_model:  # a static model the user named stays (embeddings.set_retrieval)
+        CONFIG.embedding_base_url, CONFIG.embedding_model = base_url(entries["embed"]), EMBEDDING_MODEL
+        CONFIG.embedding_doc_prefix, CONFIG.embedding_query_prefix = DOC_PREFIX, QUERY_PREFIX
+        restart_if_ours(CONFIG.embedding_base_url)
+    if not CONFIG.rerank_base_url.strip():
+        CONFIG.rerank_base_url = base_url(entries["rerank"])
+        restart_if_ours(CONFIG.rerank_base_url)
 
 
-def restart_if_ours() -> threading.Thread | None:
-    """Start the installed server in the background, when it is the one the search asks."""
-    entry = installed()
-    if entry is None or CONFIG.rerank_base_url != base_url(entry):
-        return None
-    thread = threading.Thread(target=start, args=(entry,), name="silica-rerank-start", daemon=True)
-    thread.start()
-    return thread
+def is_ours(url: str) -> bool:
+    return any(base_url(entry) == url for entry in (installed() or {}).values())
 
 
-def _size(item: Download) -> str:
-    return f"{item.size / 1e6:,.0f} MB"
+def restart_if_ours(url: str) -> None:
+    """Bring the server at `url` up in the background, when it is an installed
+    one: started if it is not there, and asked once before any search is."""
+    for kind, entry in (installed() or {}).items():
+        if base_url(entry) == url:
+            _bring_up(kind, entry)
+
+
+def _bring_up(kind: str, entry: dict) -> None:
+    url = base_url(entry)
+
+    def run() -> None:
+        try:
+            start(kind, entry)
+            _first_answer(kind, entry)
+        except Exception as e:  # whatever it was, the search goes on without this model and its reply says this
+            _HELD[url] = _Held(f"the local model on port {entry['port']} is off, and is tried again in a minute: {e}",
+                               time.monotonic())
+        else:
+            _HELD.pop(url, None)
+
+    with _BRING:
+        if (running := _BRINGING.get(url)) is not None and running.is_alive():
+            return
+        _HELD[url] = _Held(f"the local model on port {entry['port']} is starting; the next searches use it", None)
+        _BRINGING[url] = threading.Thread(target=run, name=f"silica-{kind}-start", daemon=True)
+        _BRINGING[url].start()
+
+
+def waiting(url: str) -> str:
+    """Why this process should not ask the server at `url` now, or "" when it
+    may. One that did not come up is tried again, behind the searches: the card
+    another program filled may be free ten minutes on."""
+    held = _HELD.get(url)
+    if held is None:
+        return ""
+    if held.failed_at is not None and time.monotonic() - held.failed_at >= _RESPAWN_S:
+        restart_if_ours(url)
+    return held.why
+
+
+def wait_first_answer(url: str) -> None:
+    """Block while the server at `url` is being brought up; raise with the reason when it did not come."""
+    if (thread := _BRINGING.get(url)) is not None:
+        thread.join()
+    if (held := _HELD.get(url)) is not None:
+        raise RuntimeError(held.why)
 
 
 def install(ask: Callable[[str], bool], device: str = "") -> int:
-    """The whole command, on the card `device` names for llama.cpp or the NVIDIA
-    one. Returns the exit code; every refusal says that nothing changed."""
+    """The whole command, on the card `device` names for llama.cpp, or the NVIDIA
+    one, or the Mac's. Returns the exit code; every refusal says that nothing changed."""
     import httpx
 
     if own := CONFIG.rerank_base_url.strip():
         print(f"SILICA_RERANK_BASE_URL already names a reranker, {own}, and it is the one used: nothing was installed")
         return 1
-    if sys.platform != "linux" or platform.machine() != "x86_64":
-        print("the build this installs runs on Linux x86-64 only: nothing was installed, search stays as it is")
+    if _system() not in RUNTIMES:
+        print("the builds this installs run on Linux x86-64 and on Apple Silicon Macs only: nothing was installed, "
+              "search stays as it is")
         return 1
+    mac = _system()[0] == "darwin"
+    if mac and not device:
+        device = "MTL0"  # Metal's one card; its memory is the machine's
     card = None if device else gpu()
     if card is None and not device:
         print("no NVIDIA GPU found: nothing was installed, search stays as it is")
         return 1
-    missing = [item for item, there in ((RUNTIME, _binary()), (RERANKER, _path(RERANKER).is_file())) if not there]
+    needs = sum(model.needs_mib for model in MODELS.values() if not ready(model.port))
     if card is None:
-        print(f"GPU: {device}, as you asked; only NVIDIA cards were tried. The reranker needs about {_NEEDS_MIB} MiB.")
+        print(f"GPU: {device}. " + ("This was never run on a real Mac" if mac else "Only NVIDIA cards were tried")
+              + ": both models are tried before they are turned on.")
     else:
-        print(f"GPU: {card.name}, {card.total_mib:,} MiB, {card.free_mib:,} MiB free. The reranker needs about {_NEEDS_MIB} MiB.")
-        if card.free_mib < _NEEDS_MIB and not ready():
+        print(f"GPU: {card.name}, {card.total_mib:,} MiB, {card.free_mib:,} MiB free. The models need about {needs:,} MiB.")
+        if card.free_mib < needs:
             print("not enough free GPU memory: nothing was installed, search stays as it is")
             return 1
+    runtime, weights = RUNTIMES[_system()], [model.weights for model in MODELS.values()]
+    missing = [item for item, there in ((runtime, _binary()), *((w, _path(w).is_file()) for w in weights)) if not there]
     if missing:
         print("To download:")
         for item in missing:
             print(f"  {item.what:<48} {item.size / 1e6:>5,.0f} MB")
-        print(f"Into {folder()}. Your searches stay on this machine.")
+        print(f"Into {folder()}. Your files and your searches stay on this machine.\n"
+              f"Google asks whoever runs EmbeddingGemma 2 to keep to {USE_POLICY}\n"
+              "In each folder of documents the next session makes the vectors again with it, in place of the ones there now.")
         if not ask("Go on?"):
             print("nothing was installed")
             return 1
     try:
         folder().mkdir(parents=True, exist_ok=True)
-        if RUNTIME in missing:
+        if runtime in missing:
             _unpack()
-        if RERANKER in missing:
-            _fetch(RERANKER, _path(RERANKER))
+        for item in weights:
+            if item in missing:
+                _fetch(item, _path(item))
         binary = _binary()
         if binary is None:
             raise RuntimeError("the llama.cpp archive holds no llama-server")
-        entry = {"binary": str(binary), "model": str(_path(RERANKER)), "device": _device(binary, card, device), "port": PORT}
-        start(entry)
-        print("Trying it; the first time the card takes up to a minute to prepare.", flush=True)
-        took = _try(entry)
-        _paths.atomic_write_bytes(_record(), orjson.dumps({"rerank": entry}, option=orjson.OPT_INDENT_2))
+        name = _device(binary, card, device)
+        entries = {kind: {"binary": str(binary), "model": str(_path(model.weights)), "device": name, "port": model.port}
+                   for kind, model in MODELS.items()}
+        for kind, entry in entries.items():
+            start(kind, entry)
+        print("Trying them; the first time the card takes up to a minute to prepare.", flush=True)
+        for kind, entry in entries.items():
+            _first_answer(kind, entry)
+        sections, reordered = _timed(entries)
+        _paths.atomic_write_bytes(_record(), orjson.dumps(entries, option=orjson.OPT_INDENT_2))
     except (OSError, ValueError, RuntimeError, httpx.HTTPError, subprocess.SubprocessError, tarfile.TarError) as e:
-        if _PROCESS is not None:
-            _PROCESS.terminate()  # ours, and nothing would ever ask it anything
-            _PROCESS.wait()
+        for process in _PROCESSES.values():
+            process.terminate()  # ours, and nothing would ever ask it anything
+            process.wait()
         print(f"not installed: {e}")
         return 1
-    print(f"Ready: 20 passages reordered in {took:,.0f} ms. The Claude Code plugin uses it from the next session, "
-          "in folders whose code is not indexed.")
+    print(f"Ready: {sections:,.0f} sections embedded a second, 20 passages reordered in {reordered:,.0f} ms. The Claude Code "
+          "plugin uses them from the next session, in folders whose code is not indexed.")
     return 0
 
 
-def _try(entry: dict) -> float:
-    """Milliseconds the server takes over a search's worth of passages, the
-    first answer aside: that one also prepares the card."""
-    import httpx
+def _timed(entries: dict[str, dict]) -> tuple[float, float]:
+    """Long sections embedded in a second, and the milliseconds a search's
+    passages take: through the code a search runs, so a malformed answer fails here."""
+    from silica_core import embeddings, rerank
 
-    from silica_core import rerank
-
-    question, passages = "how long does a creditor have to object", ["A creditor may object within thirty days. " * 18] * 20
-    _wait_ready(entry)
-    httpx.post(base_url(entry) + "/rerank", json={"model": CONFIG.rerank_model, "query": question, "documents": passages},
-               timeout=_FIRST_ANSWER_S).raise_for_status()
-    CONFIG.rerank_base_url = base_url(entry)
+    texts, passages = MODELS["embed"].trial[0]["input"], MODELS["rerank"].trial[0]["documents"]
+    before = CONFIG.embedding_base_url, CONFIG.embedding_model
+    CONFIG.embedding_base_url, CONFIG.embedding_model = base_url(entries["embed"]), EMBEDDING_MODEL
+    CONFIG.rerank_base_url = base_url(entries["rerank"])
     try:
         started = time.perf_counter()
-        rerank.scores(question, passages)
-        return (time.perf_counter() - started) * 1000
+        embeddings.embed_texts(texts)
+        embedded = time.perf_counter()
+        rerank.scores("when may a creditor object", passages)
+        return len(texts) / (embedded - started), (time.perf_counter() - embedded) * 1000
     finally:
+        CONFIG.embedding_base_url, CONFIG.embedding_model = before
         CONFIG.rerank_base_url = ""

@@ -1691,12 +1691,12 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     from silica_core import embeddings
     warm = embeddings.warmup_state()
     leg: dict[str, Any]
-    if warm["state"] == "warming":
+    if not embeddings.enabled():  # first: a warm-up with no embedder builds the words' index alone
+        leg = {"state": "off", **embeddings.words_only_hint()}
+    elif warm["state"] == "warming":
         leg = {"state": "warming", "hint": "the vectors are building in the background; this search is lexical"}
     elif warm["state"] == "failed":
         leg = {"state": "failed", "hint": warm["hint"]}
-    elif not embeddings.enabled():
-        leg = {"state": "off"}
     elif embeddings.load() is None:
         leg = {"state": "no_vectors", "hint": "run `silica-core index --embed`"}
     elif host := embeddings.consent_needed():

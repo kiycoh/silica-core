@@ -154,18 +154,19 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("mcp", help="serve the tools over stdio MCP")
     s.add_argument("--extended", action="store_true", help="also serve the wikilink tools")
     s.add_argument("--retrieval", choices=("lexical", "local-hybrid"), default="lexical",
-                   help="local-hybrid: a static model in this process (needs [dense]), index and vectors built "
-                        "in the background at start; lexical: BM25 plus whatever SILICA_EMBEDDING_* names")
+                   help="local-hybrid: index and vectors built in the background at start, with the models of `models install` "
+                        "in a folder of documents and a static one where code is indexed (needs [dense]); "
+                        "lexical: BM25 plus whatever SILICA_EMBEDDING_* names")
 
     s = sub.add_parser("doctor", help="check this install and this root")
     s.add_argument("--json", action="store_true")
 
     sub.add_parser("init", help="adopt this folder: ignore file, write_dir, first index")
 
-    s = sub.add_parser("models", help="install the local reranker (needs an NVIDIA GPU)")
+    s = sub.add_parser("models", help="install the local embedder and reranker (an NVIDIA GPU, or an Apple Silicon Mac)")
     s.add_argument("action", choices=("install",))
     s.add_argument("--yes", action="store_true", help="download without asking")
-    s.add_argument("--device", default="", metavar="NAME", help="the card by llama.cpp's name, e.g. Vulkan0 (default: the NVIDIA one)")
+    s.add_argument("--device", default="", metavar="NAME", help="the card by llama.cpp's name, e.g. Vulkan0 (default: the NVIDIA one, or the Mac's)")
 
     s = sub.add_parser("setup", help="register the MCP server in a client")
     s.add_argument("client", nargs="?", default="", metavar="CLIENT",

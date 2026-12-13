@@ -110,9 +110,8 @@ def root_gate(retrieval: str):
     serves from then on."""
     from pathlib import Path
 
-    from silica_core import models
     from silica_core.config import CONFIG
-    from silica_core.kernel.vault_manifest import initialised
+    from silica_core.kernel.vault_manifest import apply_manifest_to_config, initialised, reset_manifest_cache
 
     root = Path(CONFIG.vault_path or os.getcwd()).resolve()
     started = False
@@ -126,8 +125,11 @@ def root_gate(retrieval: str):
                 "session in a folder that has vault.yaml")}, "root": str(root)})
         if not started:
             started = True
-            configure_retrieval(retrieval)
-            models.use_installed()  # here and not at import: a folder that is not a root starts no GPU server
+            # A folder adopted since this server started had no manifest to read then, and a repository was served
+            # as documents until the next session.
+            reset_manifest_cache()
+            apply_manifest_to_config()
+            configure_retrieval(retrieval)  # here and not at import: a folder that is not a root starts no GPU server
         return None
 
     return check
@@ -177,11 +179,12 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
 
 def configure_retrieval(retrieval: str):
     """`lexical` serves whatever the environment configured; `local-hybrid`
-    binds the static model and starts the warm-up, so the first question of
-    a session usually lands on a built index. Returns the warm-up thread."""
-    from silica_core import embeddings
+    binds a model of this machine's and starts the warm-up, so the first question
+    of a session usually lands on a built index. Returns the warm-up thread."""
+    from silica_core import embeddings, models
 
     embeddings.set_retrieval(retrieval)
+    models.use_installed(embedder=retrieval == "local-hybrid")  # before the warm-up, which waits for the embedder it finds
     return embeddings.warm_up() if retrieval == "local-hybrid" else None
 
 

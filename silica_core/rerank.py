@@ -65,19 +65,24 @@ def scores(query: str, documents: list[str]) -> list[float]:
     global _off
     import httpx
 
-    if _off:
-        raise RuntimeError(_off)
+    from silica_core import models
+
+    base = CONFIG.rerank_base_url.strip().rstrip("/")
+    if why := _off or models.waiting(base):
+        raise RuntimeError(why)
     try:
-        reply = _post(CONFIG.rerank_base_url.strip().rstrip("/") + "/rerank",
+        reply = _post(base + "/rerank",
                       {"model": CONFIG.rerank_model, "query": query, "documents": documents,
                        "top_n": len(documents)})
     except httpx.TimeoutException as e:
-        _off = f"the reranker took more than {_TIMEOUT_S:.0f} s and is off until restart"
+        slow = f"the reranker took more than {_TIMEOUT_S:.0f} s and is off until "
+        if models.is_ours(base):
+            models.restart_if_ours(base)  # asked again behind the searches, with the time a card being prepared needs
+            raise RuntimeError(slow + "it answers again") from e
+        _off = slow + "restart"
         raise RuntimeError(_off) from e
     except httpx.ConnectError:
-        from silica_core import models
-
-        models.restart_if_ours()  # for the next search; this one is served in the order it had
+        models.restart_if_ours(base)  # for the next search; this one is served in the order it had
         raise
     if not isinstance(reply, dict) or not isinstance(reply.get("results"), list):
         raise ValueError(f"the reranker answered no results list: {str(reply)[:200]}")

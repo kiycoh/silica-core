@@ -25,6 +25,22 @@ def test_the_gate_refuses_until_vault_yaml_appears_then_warms_up_once(tmp_path, 
     assert check() is None and check() is None and started == ["local-hybrid"]
 
 
+def test_a_code_folder_adopted_while_the_server_runs_is_served_as_code(tmp_path, monkeypatch):
+    """The plugin's Index button adopts the folder under a server that read no manifest at its start."""
+    from silica_core.kernel import vault_manifest
+    from silica_core.ui import mcp
+    monkeypatch.delenv("SILICA_INDEX_CODE", raising=False)
+    monkeypatch.setattr(CONFIG, "vault_path", str(tmp_path))
+    monkeypatch.setattr(CONFIG, "index_code", False)
+    vault_manifest.apply_manifest_to_config()  # as the server does at its start
+    seen: list[bool] = []
+    monkeypatch.setattr(mcp, "configure_retrieval", lambda retrieval: seen.append(CONFIG.index_code))
+    check = mcp.root_gate("local-hybrid")
+    check()
+    (tmp_path / "vault.yaml").write_text("sources: [prose, code]\n", encoding="utf-8")
+    assert check() is None and seen == [True]
+
+
 def test_over_the_wire_a_folder_without_vault_yaml_gets_not_initialised(tmp_path):
     import os
     import subprocess

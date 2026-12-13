@@ -32,6 +32,8 @@ import importlib
 import math
 import mmap
 import os
+import shlex
+import sys
 import threading
 import time
 from array import array
@@ -101,25 +103,47 @@ _SETTLED = threading.Event()  # the warm-up is over: ready or failed
 # Measure again on the first root past 10,000 documents.
 VECTORS_WAIT_S = 3.0
 _wait_until: float | None = None
+_said_words_only = False
 
 
 def set_retrieval(mode: str) -> None:
     """`lexical` (the default: whatever SILICA_EMBEDDING_* names, or nothing)
-    or `local-hybrid`: a static model in this process, potion unless the
-    environment names another model2vec model, and no endpoint, so no text
-    ever leaves the machine. Resets the warm-up."""
+    or `local-hybrid`: a model on this machine and no endpoint of the user's, so
+    no text ever leaves it. The model2vec one the environment names; else, where
+    code is indexed, potion; else none until `models.use_installed` binds the
+    GPU's. By folder and not by file: one index holds the vectors of one model.
+    Resets the warm-up.
+
+    Potion went on documents too until 2026-12-13. It stays on code: 20 questions
+    in plain language over a repository gave MRR 0.68 with it and 0.47 by words
+    alone, and on the searches agents write no gain was shown (+0.029, 95%
+    interval -0.051 to +0.108)."""
+    global _said_words_only
     if mode not in ("lexical", "local-hybrid"):
         raise ValueError(f"retrieval must be lexical or local-hybrid, not {mode!r}")
     _MODE.clear()
     _MODE.update(retrieval=mode, state="off")
     _LEXICAL.clear()
     _forget_wait()
+    _said_words_only = False
     if mode == "local-hybrid":
-        CONFIG.embedding_base_url = ""
+        CONFIG.embedding_base_url = CONFIG.embedding_api_key = ""
         if not _local_model():
-            CONFIG.embedding_model = POTION
+            CONFIG.embedding_model = POTION if CONFIG.index_code else ""
             # they were written for the model just replaced, and potion wants none
             CONFIG.embedding_doc_prefix = CONFIG.embedding_query_prefix = ""
+
+
+def words_only_hint() -> dict[str, str]:
+    """How to turn the models on, for the `dense` of a hybrid server that has
+    none: once a session, because an agent reads every reply. With the path this
+    server runs from, since the plugin puts no `silica-core` on the PATH."""
+    global _said_words_only
+    if _MODE["retrieval"] != "local-hybrid" or _said_words_only:
+        return {}
+    _said_words_only = True
+    return {"hint": "this search ranks by words alone. On a machine with an NVIDIA GPU, or on an Apple Silicon Mac, the user "
+                    f"can add the two models that also rank by meaning: `{shlex.quote(sys.argv[0])} models install`"}
 
 
 def warmup_state() -> dict[str, Any]:
@@ -162,15 +186,22 @@ def wait_vectors() -> None:
 def warm_up() -> threading.Thread:
     """Build the index, then its vectors, in a background thread: lexical
     search serves as soon as the first phase lands (`wait_vectors` apart), `dense` says
-    `warming` until the second does, `failed` with the reason if either breaks."""
+    `warming` until the second does, `failed` with the reason if either breaks.
+    With no embedder the first phase is all."""
     import silica_core.core as core
+    from silica_core import models
 
     def run() -> None:
         try:
             core.build_index()
+            if not enabled():
+                _MODE["state"] = "off"
+                return
             _LEXICAL.set()
             if _local_model():
                 _static_model()  # loaded, or fetched, now: `ready` promises the first query no wait and no surprise
+            else:
+                models.wait_first_answer(CONFIG.embedding_base_url)  # or a build at a starting server fails for the session
             out = core.build_index(embed=True)
         except Exception as e:
             _MODE.update(state="failed", hint=str(e))
@@ -247,21 +278,42 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         return [[float(x) for x in v] for v in _static_model().encode(texts)]
     import httpx
 
+    from silica_core import models
+
     base = CONFIG.embedding_base_url.rstrip("/")
+    if why := models.waiting(base):
+        raise RuntimeError(why)
+    # One text is a search's question, and the search waits: our own server answers it in 15 ms (2026-12-13), so past
+    # 10 s it is stuck. An endpoint of the user's may be loading its model, and keeps the long wait.
+    read = 10.0 if len(texts) == 1 and models.is_ours(base) else 120.0
     headers = {"Authorization": f"Bearer {CONFIG.embedding_api_key}"} if CONFIG.embedding_api_key else {}
     out: list[list[float]] = []
-    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=5.0)) as client:
+    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=read, write=10.0, pool=5.0), headers=headers) as client:
         for i in range(0, len(texts), _BATCH):
-            r = client.post(f"{base}/embeddings", headers=headers,
-                            json={"model": CONFIG.embedding_model, "input": texts[i:i + _BATCH]})
-            r.raise_for_status()
-            reply = r.json()
-            if not isinstance(reply, dict) or "data" not in reply:
-                raise ValueError(f"{base}/embeddings answered no `data`: SILICA_EMBEDDING_BASE_URL has to end in "
-                                 "the API's own path, /v1 for llama-server")
-            data = sorted(reply["data"], key=lambda d: d["index"])
-            out.extend(d["embedding"] for d in data)
+            try:
+                out.extend(_post(client, base, texts[i:i + _BATCH]))
+            except (httpx.ConnectError, httpx.TimeoutException):
+                models.restart_if_ours(base)  # for the next search or build; this one goes on without
+                raise
     return out
+
+
+def _post(client: Any, base: str, texts: list[str]) -> list[list[float]]:
+    r = client.post(f"{base}/embeddings", json={"model": CONFIG.embedding_model, "input": texts})
+    if r.is_error and "too large to process" in r.text:
+        # llama-server refuses the whole request for one text with more tokens than its batch, and one page of hex
+        # or of a rare script would end the build of a library at every start. Such a text goes by its beginning, as
+        # servers that truncate already send it.
+        if len(texts) > 1:
+            return [vec for text in texts for vec in _post(client, base, [text])]
+        if len(texts[0]) > 1:
+            return _post(client, base, [texts[0][:len(texts[0]) // 2]])
+    r.raise_for_status()
+    reply = r.json()
+    if not isinstance(reply, dict) or "data" not in reply:
+        raise ValueError(f"{base}/embeddings answered no `data`: SILICA_EMBEDDING_BASE_URL has to end in "
+                         "the API's own path, /v1 for llama-server")
+    return [d["embedding"] for d in sorted(reply["data"], key=lambda d: d["index"])]
 
 
 def unit_text(stem: str, title: str, part: str) -> str:
@@ -469,7 +521,9 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
             if progress:
                 progress(done, len(todo))
     finally:
-        if dirty:  # on a failing embedder too: what was embedded before it stays embedded
+        # On a failing embedder too: what was embedded before it stays embedded. One that failed before its first
+        # vector has nothing to save, and wrote an empty store over another model's.
+        if dirty and (docs or not todo):
             _save(scales, codes, docs, row, dim)
     return {"docs": len(docs), "sections": row, "embedded": embedded,
             "model": CONFIG.embedding_model if dirty else meta["model"]}

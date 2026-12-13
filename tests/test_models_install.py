@@ -14,18 +14,22 @@ import tarfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the command installs on Linux only")
 
-# Answers as llama-server does where this module asks: the card list (b13171's own words, 2026-12-13), /health, /v1/rerank.
+# Answers as llama-server does where this module asks: the card list (b13171's own words, 2026-12-13; on a Mac the name its
+# source gives), /health, which says 200 before the first answer is ready too, /v1/rerank and /v1/embeddings.
 _SERVER = f"""#!{sys.executable}
 import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 if "--list-devices" in sys.argv:
-    print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)")
+    print("Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)\\n  MTL0: Apple M4 (12124 MiB, 12124 MiB free)")
     sys.exit()
+if os.environ.get("STAND_IN_DIES"):
+    sys.exit("no memory left on the card")
 open(os.path.join(os.path.dirname(__file__), "started"), "a").write(json.dumps(sys.argv[1:]) + "\\n")
 class H(BaseHTTPRequestHandler):
     first_s = float(os.environ.get("STAND_IN_FIRST_S", 0))
@@ -34,9 +38,12 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     def do_GET(self): self.send({{"status": "ok"}})
     def do_POST(self):
-        docs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["documents"]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(H.first_s); H.first_s = 0
-        self.send({{"results": [{{"index": i, "relevance_score": float(i)}} for i in range(len(docs))]}})
+        if "--embeddings" in sys.argv:
+            self.send({{"data": [{{"index": i, "embedding": [1.0, 0.0] if "compaction" in x.lower() else [0.0, 1.0]}} for i, x in enumerate(body["input"])]}})
+        else:
+            self.send({{"results": [{{"index": i, "relevance_score": float(i)}} for i in range(len(body["documents"]))]}})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
 """
@@ -53,11 +60,11 @@ def _runtime() -> bytes:
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    """A machine with one NVIDIA card, and the two files on a host that counts what it served."""
+    """A machine with one NVIDIA card, and the three files on a host that counts what it served."""
     from silica_core import models
     from silica_core.config import CONFIG
 
-    files = {"runtime.tar.gz": _runtime(), "reranker.gguf": b"GGUF weights"}
+    files = {"runtime.tar.gz": _runtime(), "embed.gguf": b"GGUF embedder", "rerank.gguf": b"GGUF weights"}
     served: list[str] = []
 
     class Host(BaseHTTPRequestHandler):
@@ -79,43 +86,67 @@ def machine(tmp_path, monkeypatch):
     def download(real, name):
         return real._replace(url=f"{base}/{name}", sha256=hashlib.sha256(files[name]).hexdigest(), size=len(files[name]))
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    monkeypatch.setattr(models, "RUNTIME", download(models.RUNTIME, "runtime.tar.gz"))
-    monkeypatch.setattr(models, "RERANKER", download(models.RERANKER, "reranker.gguf"))
-    monkeypatch.setattr(models, "PORT", port)
+    linux = models.RUNTIMES["linux", "x86_64"]
+    monkeypatch.setattr(models, "RUNTIMES", {system: download(linux, "runtime.tar.gz") for system in models.RUNTIMES})
+    monkeypatch.setattr(models, "_system", lambda: ("linux", "x86_64"))
+    with socket.socket() as one, socket.socket() as two:
+        one.bind(("127.0.0.1", 0))
+        two.bind(("127.0.0.1", 0))
+        ports = {"embed": one.getsockname()[1], "rerank": two.getsockname()[1]}
+    monkeypatch.setattr(models, "MODELS", {
+        kind: model._replace(weights=download(model.weights, f"{kind}.gguf"), port=ports[kind]) for kind, model in models.MODELS.items()})
     monkeypatch.setattr(models, "gpu", lambda: models.Gpu("NVIDIA GeForce RTX 4080 Laptop GPU", 12282, 6326))
-    monkeypatch.setattr(models, "_spawned_at", None)
-    monkeypatch.setattr(CONFIG, "rerank_base_url", "")
-    monkeypatch.setattr(CONFIG, "index_code", False)
+    for state in ("_PROCESSES", "_SPAWNED", "_HELD", "_BRINGING"):
+        monkeypatch.setattr(models, state, {})
+    for name, value in (("rerank_base_url", ""), ("embedding_base_url", ""), ("embedding_model", ""), ("embedding_doc_prefix", ""),
+                        ("embedding_query_prefix", ""), ("index_code", False)):
+        monkeypatch.setattr(CONFIG, name, value)
     models.files, models.served = files, served
     yield models
+    _settle(models)
     host.shutdown()
-    if models._PROCESS is not None:
-        models._PROCESS.kill()
-        models._PROCESS.wait()
-        models._PROCESS = None
+    _stop(models)
     del models.files, models.served
+
+
+def _settle(models) -> None:
+    for thread in list(models._BRINGING.values()):
+        thread.join(30)
+
+
+def _stop(models) -> None:
+    """Both servers gone, as after a reboot: this process no longer knows them."""
+    for process in models._PROCESSES.values():
+        process.kill()
+        process.wait()
+    models._PROCESSES.clear()
+    models._SPAWNED.clear()
+
+
+def _arg(args: list[str], name: str) -> str:
+    return args[args.index(name) + 1]
 
 
 def _started(models) -> list[list[str]]:
     return [json.loads(x) for log in models.folder().glob("*/llama-b1/started") for x in log.read_text().splitlines()]
 
 
-def test_install_downloads_checks_starts_and_tries_it(machine, capsys):
+def test_install_downloads_checks_starts_and_tries_both(machine, capsys):
     assert machine.install(ask=lambda question: True) == 0
     said = capsys.readouterr().out
     assert "NVIDIA GeForce RTX 4080" in said and "Apache 2.0" in said and "Ready" in said
-    assert machine.served == ["runtime.tar.gz", "reranker.gguf"]
-    [args] = _started(machine)
-    assert args[args.index("--device") + 1] == "Vulkan1", "the NVIDIA card, not the one listed first"
-    assert args[args.index("--host") + 1] == "127.0.0.1"
-    assert int(args[args.index("--sleep-idle-seconds") + 1]) > 0, "the card is given back when nobody searches"
+    assert "gemma/prohibited_use_policy" in said, "Google's card asks whoever runs the model to keep to it"
+    assert machine.served == ["runtime.tar.gz", "embed.gguf", "rerank.gguf"]
+    started = _started(machine)
+    assert sorted(_arg(args, "--port") for args in started) == sorted(str(m.port) for m in machine.MODELS.values())
+    for args in started:
+        assert _arg(args, "--device") == "Vulkan1", "the NVIDIA card, not the one listed first"
+        assert _arg(args, "--host") == "127.0.0.1"
+        assert int(_arg(args, "--sleep-idle-seconds")) > 0, "the card is given back when nobody searches"
 
-    # again: nothing to download, the server already up
-    assert machine.install(ask=lambda question: True) == 0
-    assert len(machine.served) == 2 and len(_started(machine)) == 1
+    # again: nothing to download, the servers already up
+    assert machine.install(ask=lambda question: pytest.fail("asked")) == 0
+    assert len(machine.served) == 3 and len(_started(machine)) == 2
 
 
 def test_a_no_downloads_nothing(machine):
@@ -123,7 +154,16 @@ def test_a_no_downloads_nothing(machine):
     assert machine.served == [] and not machine.folder().exists() and machine.installed() is None
 
 
-@pytest.mark.parametrize("card, says", [(None, "no NVIDIA GPU found"), (("Small", 2048, 300), "300 MiB free")])
+def test_the_question_comes_after_what_will_change_on_disk(machine, capsys):
+    """The embedder's vectors take the place of the static model's: said before the yes, not after."""
+    def no(question):
+        assert "in place of" in capsys.readouterr().out
+        return False
+
+    assert machine.install(ask=no) == 1
+
+
+@pytest.mark.parametrize("card, says", [(None, "no NVIDIA GPU found"), (("Small", 2048, 1500), "1,500 MiB free")])
 def test_a_machine_that_cannot_run_it_is_told_before_any_question(machine, monkeypatch, capsys, card, says):
     monkeypatch.setattr(machine, "gpu", lambda: card and machine.Gpu(*card))
     assert machine.install(ask=lambda question: pytest.fail("asked")) == 1
@@ -131,64 +171,252 @@ def test_a_machine_that_cannot_run_it_is_told_before_any_question(machine, monke
     assert says in said and "nothing was installed" in said and machine.served == []
 
 
-def test_a_file_that_is_not_the_one_we_measured_is_deleted(machine, capsys):
-    machine.files["reranker.gguf"] = b"GGUF other  "
+@pytest.mark.parametrize("name", ["embed.gguf", "rerank.gguf"])
+def test_a_file_that_is_not_the_one_we_measured_is_deleted(machine, capsys, name):
+    machine.files[name] = b"GGUF other  "
     assert machine.install(ask=lambda question: True) == 1
     assert "checksum" in capsys.readouterr().out and machine.installed() is None
-    assert not [p for p in machine.folder().rglob("*") if "gguf" in p.name]
+    assert not [p for p in machine.folder().rglob("*") if name in p.name]
 
 
-def test_the_plugin_uses_what_was_installed_and_starts_it(machine, monkeypatch):
+def test_one_model_alone_is_not_an_installation_and_the_command_adds_the_other(machine):
+    """Only the two together were shown to help."""
+    machine.install(ask=lambda question: True)
+    record = json.loads(machine._record().read_bytes())
+    machine._record().write_text(json.dumps({"rerank": record["rerank"]}))
+    Path(record["embed"]["model"]).unlink()
+    assert machine.installed() is None
+    machine.served.clear()
+    assert machine.install(ask=lambda question: True) == 0
+    assert machine.served == ["embed.gguf"] and set(machine.installed()) == {"embed", "rerank"}
+
+
+def _use(machine, retrieval="local-hybrid"):
+    from silica_core import embeddings
+
+    embeddings.set_retrieval(retrieval)
+    machine.use_installed(embedder=retrieval == "local-hybrid")
+
+
+def test_the_plugin_uses_what_was_installed_and_starts_it(machine):
     from silica_core.config import CONFIG
 
-    machine.use_installed()
-    assert CONFIG.rerank_base_url == "", "nothing installed, nothing changed"
+    _use(machine)
+    assert CONFIG.rerank_base_url == CONFIG.embedding_base_url == "", "nothing installed, nothing changed"
     machine.install(ask=lambda question: True)
-    machine._PROCESS.kill()
-    machine._PROCESS.wait()
-    monkeypatch.setattr(machine, "_spawned_at", None)
-    thread = machine.use_installed()
-    assert CONFIG.rerank_base_url == f"http://127.0.0.1:{machine.PORT}/v1"
-    thread.join(20)
-    machine._wait_ready(machine.installed())
-    assert len(_started(machine)) == 2
+    _stop(machine)
+    _use(machine)
+    assert CONFIG.embedding_base_url == f"http://127.0.0.1:{machine.MODELS['embed'].port}/v1"
+    assert CONFIG.rerank_base_url == f"http://127.0.0.1:{machine.MODELS['rerank'].port}/v1"
+    assert CONFIG.embedding_model == "embeddinggemma-2"
+    # the model card's, and the trailing spaces are part of them
+    assert (CONFIG.embedding_doc_prefix, CONFIG.embedding_query_prefix) == ("title: none | text: ", "task: search result | query: ")
+    _settle(machine)
+    assert len(_started(machine)) == 4 and not machine._HELD
 
 
-@pytest.mark.parametrize("field, value", [("rerank_base_url", "http://127.0.0.1:9/v1"), ("index_code", True)])
-def test_the_users_own_reranker_and_a_code_folder_are_left_alone(machine, monkeypatch, field, value):
+def test_without_the_hybrid_mode_only_the_reranker_is_bound(machine, monkeypatch):
+    """`silica-core mcp` as it is serves the embedder SILICA_EMBEDDING_* names, or none."""
     from silica_core.config import CONFIG
 
     machine.install(ask=lambda question: True)
-    monkeypatch.setattr(CONFIG, field, value)
-    before = CONFIG.rerank_base_url
-    assert machine.use_installed() is None and CONFIG.rerank_base_url == before
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "http://127.0.0.1:9/v1")
+    _use(machine, "lexical")
+    assert CONFIG.embedding_base_url == "http://127.0.0.1:9/v1" and CONFIG.rerank_base_url
+
+
+def test_the_users_own_reranker_is_left_alone(machine, monkeypatch):
+    from silica_core.config import CONFIG
+
+    machine.install(ask=lambda question: True)
+    monkeypatch.setattr(CONFIG, "rerank_base_url", "http://127.0.0.1:9/v1")
+    _use(machine)
+    assert CONFIG.rerank_base_url == "http://127.0.0.1:9/v1" and CONFIG.embedding_model == "embeddinggemma-2"
+
+
+def test_the_users_own_static_model_is_left_alone(machine, monkeypatch):
+    from silica_core.config import CONFIG
+
+    machine.install(ask=lambda question: True)
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/minishlab/potion-base-8M")
+    _use(machine)
+    assert CONFIG.embedding_model == "model2vec/minishlab/potion-base-8M" and CONFIG.embedding_base_url == ""
+
+
+def test_a_code_folder_keeps_potion_and_no_reranker(machine, monkeypatch):
+    """The owner's ruling of 2026-12-13: on code neither new model was shown to help, and potion stays."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    machine.install(ask=lambda question: True)
+    monkeypatch.setattr(CONFIG, "index_code", True)
+    _use(machine)
+    assert CONFIG.embedding_model == embeddings.POTION and CONFIG.embedding_base_url == CONFIG.rerank_base_url == ""
+
+
+@pytest.fixture
+def folder_of_notes(machine, tmp_path, monkeypatch):
+    """A root, its index home, and the core to search it with."""
+    import silica_core.core as core
+    from silica_core.config import CONFIG
+    from silica_core.kernel.recall import paths
+
+    root = tmp_path / "notes"
+    root.mkdir()
+    (root / "lsm.md").write_text("# Compaction\n\nLeveled compaction merges sorted runs level by level.\n", encoding="utf-8")
+    (root / "cats.md").write_text("# Cats\n\nThe cat sleeps on the sorted laundry all day long.\n", encoding="utf-8")
+    monkeypatch.setattr(CONFIG, "vault_path", str(root))
+    monkeypatch.setattr(paths, "index_dir_for", lambda vault, _d=tmp_path / ".idx": _d)
+    core._section_cache.clear()
+    return core
+
+
+def test_a_session_embeds_with_the_installed_model_and_reranks(machine, folder_of_notes):
+    """The whole way: servers down, the plugin's start, the vectors, one search."""
+    from silica_core import embeddings
+    from silica_core.ui.mcp import configure_retrieval
+
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    configure_retrieval("local-hybrid").join(30)
+    assert embeddings.warmup_state() == {"retrieval": "local-hybrid", "state": "ready"}
+    assert embeddings.load()[0]["model"] == "embeddinggemma-2"
+    _settle(machine)
+    reply = folder_of_notes.silica_search("how does compaction work")
+    assert reply["dense"] == {"state": "ready", "docs": 2} and reply["rerank"]["ran"] is True
+
+
+def test_an_embedder_that_does_not_start_leaves_words_and_the_old_vectors(machine, folder_of_notes, monkeypatch):
+    """A build that failed before its first vector wrote an empty store over the one on disk."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    from silica_core.ui.mcp import configure_retrieval
+
+    with monkeypatch.context() as static:
+        static.setattr(CONFIG, "embedding_model", "model2vec/fake")
+        static.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0] for _ in texts])
+        folder_of_notes.build_index(embed=True)
+    before = embeddings._meta_path().read_bytes(), embeddings._rows_path().read_bytes()
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    monkeypatch.setenv("STAND_IN_DIES", "1")
+    configure_retrieval("local-hybrid").join(30)
+    reply = folder_of_notes.silica_search("how does compaction work")
+    assert reply["dense"]["state"] == "failed" and "embed-server.log" in reply["dense"]["hint"]
+    assert reply["hits"][0]["path"] == "lsm.md"
+    assert (embeddings._meta_path().read_bytes(), embeddings._rows_path().read_bytes()) == before
+
+
+def test_an_embedder_that_fails_at_the_first_batch_leaves_the_old_vectors(folder_of_notes, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/fake")
+    with monkeypatch.context() as static:
+        static.setattr(embeddings, "embed_texts", lambda texts: [[1.0, 0.0] for _ in texts])
+        folder_of_notes.build_index(embed=True)
+    before = embeddings._meta_path().read_bytes()
+
+    def refuses(texts):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embeddings, "embed_texts", refuses)
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/another")
+    assert "down" in folder_of_notes.build_index(embed=True)["error"]["hint"]
+    assert embeddings._meta_path().read_bytes() == before
+
+
+def test_a_folder_of_documents_without_the_models_is_searched_by_words_and_says_how_to_add_them(machine, folder_of_notes):
+    """The owner's ruling of 2026-12-13: potion is no longer what a machine without a GPU gets."""
+    from silica_core import embeddings
+    from silica_core.ui.mcp import configure_retrieval
+
+    configure_retrieval("local-hybrid").join(30)
+    assert not embeddings.enabled() and not embeddings._meta_path().exists()
+    first, second = (folder_of_notes.silica_search("how does compaction work") for _ in range(2))
+    assert first["hits"][0]["path"] == "lsm.md" and "rerank" not in first
+    assert first["dense"]["state"] == "off" and "models install" in first["dense"]["hint"]
+    assert second["dense"] == {"state": "off"}, "an agent reads every reply: said once a session"
+
+
+def test_no_search_reaches_a_server_that_has_not_answered_yet(machine, folder_of_notes, monkeypatch):
+    """/health says 200 while the driver prepares the card: without a display it keeps another cache, the first answer took
+    13.7 s, a search waited 10 of them and lost the reranker for the session (2026-12-13)."""
+    from silica_core import rerank
+    from silica_core.config import CONFIG
+
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    monkeypatch.setattr(rerank, "_TIMEOUT_S", 0.3)
+    monkeypatch.setenv("STAND_IN_FIRST_S", "1.5")
+    _use(machine)
+    while not machine.ready(machine.MODELS["rerank"].port):
+        time.sleep(0.02)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="starting"):
+        rerank.scores("q", ["a", "b"])
+    assert time.monotonic() - started < 0.3
+    _settle(machine)
+    assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0] and CONFIG.rerank_base_url
 
 
 def test_a_server_that_died_is_started_again_once_a_minute(machine, monkeypatch):
-    from silica_core import rerank
+    from silica_core import embeddings, rerank
 
     machine.install(ask=lambda question: True)
-    machine.use_installed().join(20)
-    machine._PROCESS.kill()
-    machine._PROCESS.wait()
-    monkeypatch.setattr(machine, "_spawned_at", None)
+    _use(machine)
+    _settle(machine)
+    _stop(machine)
     for _ in range(3):
         with pytest.raises(Exception):
             rerank.scores("q", ["a", "b"])
-        if machine.ready():
-            break
-    deadline = time.monotonic() + 20
-    while not machine.ready() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0] and len(_started(machine)) == 2
+        with pytest.raises(Exception):
+            embeddings.embed_texts(["compaction"])
+    _settle(machine)
+    assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0] and embeddings.embed_texts(["compaction"]) == [[1.0, 0.0]]
+    assert len(_started(machine)) == 4
 
 
-def test_a_reranker_that_times_out_is_off_until_restart(machine, monkeypatch):
+def test_a_server_that_would_not_start_is_tried_again_later(machine, monkeypatch):
+    """A card filled by another program at the session's start may be free ten minutes on."""
+    from silica_core import rerank
+
+    machine.install(ask=lambda question: True)
+    _stop(machine)
+    monkeypatch.setenv("STAND_IN_DIES", "1")
+    _use(machine)
+    _settle(machine)
+    monkeypatch.delenv("STAND_IN_DIES")
+    with pytest.raises(RuntimeError, match="rerank-server.log"):
+        rerank.scores("q", ["a"])
+    monkeypatch.setattr(machine, "_RESPAWN_S", 0.0)
+    with pytest.raises(RuntimeError):
+        rerank.scores("q", ["a"])
+    _settle(machine)
+    assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0]
+
+
+def test_our_own_reranker_that_times_out_is_asked_again_behind_the_searches(machine, monkeypatch):
+    from silica_core import rerank
+
+    machine.install(ask=lambda question: True)
+    _use(machine)
+    _settle(machine)
+    with monkeypatch.context() as slow:
+        slow.setattr(rerank, "_TIMEOUT_S", 1e-6)
+        with pytest.raises(RuntimeError, match="took more than"):
+            rerank.scores("q", ["a"])
+    _settle(machine)
+    assert rerank.scores("q", ["a", "b"]) == [0.0, 1.0]
+
+
+def test_a_reranker_of_the_users_that_times_out_is_off_until_restart(machine, monkeypatch):
     import httpx
 
     from silica_core import rerank
     from silica_core.config import CONFIG
 
+    monkeypatch.setattr(rerank, "_off", "")
     monkeypatch.setattr(CONFIG, "rerank_base_url", "http://127.0.0.1:9/v1")
     asked = []
 
@@ -207,10 +435,12 @@ def test_doctor_names_the_command_and_what_it_installed(machine):
     from silica_core.config import CONFIG
     from silica_core.onboarding import checks
 
-    row = checks.check_reranker(CONFIG)
+    row = checks.check_models(CONFIG)
     assert row.status == "ok" and "silica-core models install" in row.detail
     machine.install(ask=lambda question: True)
-    assert "answering" in checks.check_reranker(CONFIG).detail
+    assert "running" in checks.check_models(CONFIG).detail
+    _stop(machine)
+    assert "not running" in checks.check_models(CONFIG).detail
 
 
 def test_the_command_asks_and_a_pipe_is_not_a_yes(machine, monkeypatch, capsys):
@@ -220,7 +450,7 @@ def test_the_command_asks_and_a_pipe_is_not_a_yes(machine, monkeypatch, capsys):
     assert main(["models", "install"]) == 1
     assert "--yes" in capsys.readouterr().out and machine.served == []
     assert main(["models", "install", "--yes"]) == 0
-    assert os.access(machine.installed()["binary"], os.X_OK)
+    assert os.access(machine.installed()["embed"]["binary"], os.X_OK)
 
 
 def test_a_reranker_the_user_named_is_not_replaced_by_an_install(machine, monkeypatch, capsys):
@@ -247,11 +477,12 @@ def test_an_unpacking_that_stopped_halfway_is_not_an_installation(machine, monke
 
 def test_a_newer_pinned_build_is_downloaded_over_an_older_one(machine):
     assert machine.install(ask=lambda question: True) == 0
-    first = machine.installed()["binary"]
+    first = machine.installed()["embed"]["binary"]
     machine.files["runtime.tar.gz"] += b"\0"
-    machine.RUNTIME = machine.RUNTIME._replace(sha256=hashlib.sha256(machine.files["runtime.tar.gz"]).hexdigest())
+    system = machine._system()
+    machine.RUNTIMES[system] = machine.RUNTIMES[system]._replace(sha256=hashlib.sha256(machine.files["runtime.tar.gz"]).hexdigest())
     assert machine.install(ask=lambda question: True) == 0
-    assert machine.installed()["binary"] != first and machine.served.count("runtime.tar.gz") == 2
+    assert machine.installed()["embed"]["binary"] != first and machine.served.count("runtime.tar.gz") == 2
 
 
 def test_the_first_answer_ever_may_take_longer_than_a_search_waits(machine, monkeypatch, capsys):
@@ -272,15 +503,15 @@ def test_a_trial_that_fails_leaves_no_server_and_no_record(machine, monkeypatch,
 
     monkeypatch.setattr(rerank, "scores", refuses)
     assert machine.install(ask=lambda question: True) == 1
-    assert "not installed" in capsys.readouterr().out and machine.installed() is None and not machine.ready()
+    assert "not installed" in capsys.readouterr().out and machine.installed() is None
+    assert not any(machine.ready(model.port) for model in machine.MODELS.values())
 
 
 def test_a_card_named_by_hand_needs_no_nvidia_driver(machine, monkeypatch):
     """The choice is the user's; the command alone never takes an integrated card."""
     monkeypatch.setattr(machine, "gpu", lambda: None)
     assert machine.install(ask=lambda question: True, device="Vulkan0") == 0
-    [args] = _started(machine)
-    assert args[args.index("--device") + 1] == "Vulkan0"
+    assert {_arg(args, "--device") for args in _started(machine)} == {"Vulkan0"}
 
 
 def test_a_card_llama_cpp_does_not_list_is_answered_with_the_list(machine, monkeypatch, capsys):
@@ -293,7 +524,32 @@ def test_a_card_llama_cpp_does_not_list_is_answered_with_the_list(machine, monke
     assert "NVIDIA Other" in said and "--device" in said and "Vulkan0: Intel" in said
 
 
-def test_a_system_the_build_is_not_for_is_refused_even_with_a_card_named(machine, monkeypatch, capsys):
-    monkeypatch.setattr(machine.platform, "machine", lambda: "aarch64")
+def test_on_an_apple_silicon_mac_it_takes_the_metal_card(machine, monkeypatch, capsys):
+    """With a stand-in for the server: the real build was never run on a Mac (2026-12-13)."""
+    monkeypatch.setattr(machine, "_system", lambda: ("darwin", "arm64"))
+    monkeypatch.setattr(machine, "gpu", lambda: pytest.fail("a Mac has no nvidia-smi"))
+    assert machine.install(ask=lambda question: True) == 0, capsys.readouterr().out
+    assert "never" in capsys.readouterr().out
+    assert {_arg(args, "--device") for args in _started(machine)} == {"MTL0"}
+
+
+@pytest.mark.parametrize("system", [("linux", "aarch64"), ("darwin", "x86_64"), ("win32", "AMD64")])
+def test_a_system_no_build_is_pinned_for_is_refused_even_with_a_card_named(machine, monkeypatch, capsys, system):
+    """An Intel Mac among them: llama.cpp's build for it has no Metal, so the models would run on the processor."""
+    monkeypatch.setattr(machine, "_system", lambda: system)
     assert machine.install(ask=lambda question: pytest.fail("asked"), device="Vulkan0") == 1
     assert "x86-64" in capsys.readouterr().out and machine.served == []
+
+
+@pytest.mark.skipif(not os.environ.get("SILICA_TEST_REAL_RUNTIME"), reason="downloads llama.cpp's build for this system")
+def test_the_pinned_build_unpacks_and_lists_its_cards_here(tmp_path, monkeypatch):
+    """CI's macOS job runs this one, the only time the Mac build is run by us at all: its checksum, its layout, its server."""
+    from silica_core import models
+    from silica_core.kernel.recall import paths
+
+    monkeypatch.setattr(paths, "_SILICA_HOME", tmp_path)
+    models.folder().mkdir()
+    models._unpack()
+    said = models._listed(models._binary())
+    print(said)
+    assert isinstance(said, list)
