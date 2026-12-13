@@ -111,6 +111,7 @@ def test_install_downloads_checks_starts_and_tries_it(machine, capsys):
     [args] = _started(machine)
     assert args[args.index("--device") + 1] == "Vulkan1", "the NVIDIA card, not the one listed first"
     assert args[args.index("--host") + 1] == "127.0.0.1"
+    assert int(args[args.index("--sleep-idle-seconds") + 1]) > 0, "the card is given back when nobody searches"
 
     # again: nothing to download, the server already up
     assert machine.install(ask=lambda question: True) == 0

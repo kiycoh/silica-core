@@ -236,8 +236,9 @@ It says what it downloads (about 675 MB: the official build of
 [llama.cpp](https://github.com/ggml-org/llama.cpp) and `bge-reranker-v2-m3`,
 both checked by checksum), asks, and tries it. From the next session the Claude
 Code plugin starts the server and uses it, in folders whose code is not
-indexed. The server stays on and holds under 600 MiB of GPU memory. To take it
-away, delete `~/.silica/models` and `~/.silica/models.json`.
+indexed. The server stays on and holds under 600 MiB of GPU memory, which it
+gives back after 15 minutes without a search; the next one then takes about two
+seconds. To take it away, delete `~/.silica/models` and `~/.silica/models.json`.
 
 On another machine, or with a server of your own, start it by hand:
 

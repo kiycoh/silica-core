@@ -69,6 +69,10 @@ _LOAD_S = 60.0
 # waits 10. shortcut: a driver update empties that cache, and the first session
 # after it loses the reranker and says so; warm up in `start` if it is reported.
 _FIRST_ANSWER_S = 120.0
+# After this long without a search the server gives the card back, 374 MiB to
+# 28, and the next search takes 2 s instead of 0.2 (2026-12-13). 15 minutes: a
+# pause inside a working session should not pay it.
+_SLEEP_AFTER_S = 900
 _RESPAWN_S = 60.0
 
 _PROCESS: subprocess.Popen | None = None
@@ -190,7 +194,7 @@ def start(entry: dict) -> None:
                  # a question and its passage go in one pass, and the default 512 tokens refuse a long pair
                  "-b", "1024", "-ub", "1024",
                  # a server with no chat gains nothing from the prompt cache, 8 GiB of RAM by default
-                 "--cache-ram", "0"],
+                 "--cache-ram", "0", "--sleep-idle-seconds", str(_SLEEP_AFTER_S)],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
