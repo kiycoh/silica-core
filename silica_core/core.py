@@ -785,6 +785,12 @@ def walk(folder: str = "", within: list[str] | None = None):
     ValueError, as every root-relative path here does. With `within`, an
     allow-list of root-relative folders or files, only what it admits is
     yielded: the rest reads as absent."""
+    return ((rel, None if full is None else Path(full)) for rel, full in _strings_under(folder, within))
+
+
+def _strings_under(folder: str, within: list[str] | None):
+    """`walk` before its Paths, 2 us each: a caller that keeps the notes alone
+    does not pay them for every attachment."""
     allowed = _admission(within)
     try:
         base = _root() / _rel(folder) if folder.strip() else None
@@ -792,18 +798,18 @@ def walk(folder: str = "", within: list[str] | None = None):
         if allowed is not None and _lexical_rel_in_root(folder):
             return iter(())  # a link out of the root under a list: a folder that is not there
         raise
-    return _walk(base, allowed)
+    return _walk_strings(base, allowed)
 
 
 def _run_properties(folder: str = "", within: list[str] | None = None) -> dict:
     """`Engine.properties`: what every note the walk admits says of itself, now."""
-    return properties.read_map((rel, full, st) for rel, full in walk(folder, within)
-                               if full is not None and (st := _stat(full)) is not None)
+    return properties.read_map((rel, full, st) for rel, full in _strings_under(folder, within)
+                               if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
 
 
-def _stat(full: Path) -> os.stat_result | None:
+def _stat(full: str | Path) -> os.stat_result | None:
     try:
-        return full.stat()
+        return os.stat(full)
     except OSError:
         return None
 
@@ -1723,7 +1729,7 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, widt
     embeddings.retry_warm_up()
     embeddings.wait_vectors()  # before the lock below, which the warm-up needs to finish
     walked: list[properties.Walked] = []
-    live, unextracted = _inventory(walked=walked)
+    live, unextracted = _inventory(walked=walked if asked else None)
     if allowed is not None:
         # the whole root's `unextracted` would count a document whose sidecar sits outside the list, and
         # its `walked` a note outside it

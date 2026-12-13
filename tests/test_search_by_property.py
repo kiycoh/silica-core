@@ -72,6 +72,7 @@ def test_the_filter_is_added_to_the_list_and_never_replaces_it(engine, root, tmp
     found = engine.search("invoice", prop=["status: open"], within=within, k=9)
     assert sorted(paths(found)) == ["a.md", "b.md"]
     assert {row["path"] for row in found["documents"]} == {"a.md", "b.md"}
+    assert found["scope"]["prop_docs"] == 2 and found["scope"]["within"] == 3
     assert paths(engine.files(prop=["status: open"], within=within)) == ["a.md", "b.md"]
 
 
@@ -125,6 +126,24 @@ def test_the_original_of_a_note_that_passes_stays_checkable(engine, root):
     assert hit["source"] == "act.pdf" and hit["source_state"] == "current"
     row = next(r for r in engine.files(prop=["status: open"])["files"] if r["path"] == "act.md")
     assert row["source_state"] == "current" and "act.pdf" not in paths(engine.files(prop=["status: open"]))
+
+
+def test_a_cut_book_is_listed_under_its_own_file_with_the_parts_that_pass(engine, root):
+    (root / "book.pdf").write_bytes(b"%PDF-1.4\0book")
+    for n, status in enumerate(("open", "open", "closed"), 1):
+        write(root, f"book/part{n}.md", f"status: {status}\nsource_file: book.pdf\nsource_sha256: {'ab' * 32}", "Zymurgy is the chemistry of fermentation.")
+    found = engine.search("zymurgy", prop=["status: open"], k=9)
+    assert sorted(paths(found)) == ["book/part1.md", "book/part2.md"]
+    assert [(row["path"], row["parts"]) for row in found["documents"]] == [("book.pdf", 2)]
+
+
+def test_only_the_notes_are_opened_or_asked_their_time(engine, root, monkeypatch):
+    """A vault holds more attachments than notes, and the map is read at every page of a workspace."""
+    (root / "photo.png").write_bytes(b"\x89PNG")
+    asked = []
+    monkeypatch.setattr(core, "_stat", lambda full: asked.append(str(full)) or os.stat(full))
+    engine.properties()
+    assert asked and all(name.endswith(".md") for name in asked)
 
 
 # --- what the reply says -----------------------------------------------------
