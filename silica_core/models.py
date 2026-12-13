@@ -124,8 +124,8 @@ _LOAD_S = 60.0
 # requests and keeps them on disk, in one cache with a display and another
 # without: 13.5 s for the reranker, then 0.2 (2026-12-13).
 _FIRST_ANSWER_S = 120.0
-# After this long without a search the server gives the card back, 374 MiB to
-# 28, and the next search takes 2 s instead of 0.2 (2026-12-13). 15 minutes: a
+# After this long without a search the server gives the card back, the two
+# 1,489 MiB to 395, and the next search takes 3.2 s instead of 0.2 (2026-12-13). 15 minutes: a
 # pause inside a working session should not pay it.
 _SLEEP_AFTER_S = 900
 _RESPAWN_S = 60.0

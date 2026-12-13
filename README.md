@@ -378,15 +378,16 @@ is in its own reply:
 ### What they hold
 
 One server per model for the whole machine, on ports 12411 (embedder) and 12410
-(reranker), with about 1,100 and 600 MiB of GPU memory. They keep running when
-the session ends. After 15 minutes without a search they give memory back, and
-the next search takes about 2 s instead of 0.2.
+(reranker), with about 1,100 and 400 MiB of GPU memory. They keep running when
+the session ends. After 15 minutes without a search they give back all but 400 MiB
+of it, and the next search takes about 3 s instead of 0.2.
 
 No search waits for a server that is still starting. Each session first asks
 both servers once by itself; until they answer, searches go on without them and
 say so. The first time ever, and after a driver update, the card takes a minute or
-two to prepare: measured, 62 s for the embedder and 22 for the reranker. A server that does not start, for instance because another
-program filled the card, is tried again a minute later.
+two to prepare: measured, 62 s for the embedder and 22 for the reranker. A server
+that does not start, for instance because another program filled the card, is
+tried again a minute later.
 
 ### Turn them off or remove them
 
