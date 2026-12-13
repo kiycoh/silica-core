@@ -104,8 +104,8 @@ def _checked(within: list[str] | None) -> list[str] | None:
 
 class Engine:
     """silica-core on one root. Every method that serves content (`search`,
-    `read`, `files`, `walk`, `unreadable`, `version_of`, `document_text`)
-    takes the root-relative allow-list `within`: None is the whole root, `[]`
+    `read`, `files`, `properties`, `walk`, `unreadable`, `version_of`,
+    `document_text`) takes the root-relative allow-list `within`: None is the whole root, `[]`
     is nothing, and a file outside the list reads as a file that is not
     there. Under a list every number and word list of a reply is computed
     over the admitted files alone. `build_index`, `index_inventory` and
@@ -204,9 +204,9 @@ class Engine:
 
     def search(self, query: str, *, within: list[str] | None = None, folder: str = "", k: int = 5,
                per_doc: int = 2, width: int = 600, queries: list[str] | None = None,
-               exclude: list[str] | None = None) -> dict:
+               exclude: list[str] | None = None, prop: list[str] | None = None) -> dict:
         with self._entered(within) as within:
-            return core._run_search(query, folder, k, per_doc, width, queries, exclude, within)
+            return core._run_search(query, folder, k, per_doc, width, queries, exclude, within, prop)
 
     def read(self, path: str, *, within: list[str] | None = None, start: int = 1, end: int = 0,
              section: str = "", max_chars: int = 16000, expect_version: str = "") -> dict:
@@ -214,9 +214,17 @@ class Engine:
             return core._run_read(path, start, end, section, max_chars, expect_version, within)
 
     def files(self, *, within: list[str] | None = None, folder: str = "", status: str = "", limit: int = 200,
-              cursor: str = "", since: str = "") -> dict:
+              cursor: str = "", since: str = "", prop: list[str] | None = None) -> dict:
         with self._entered(within) as within:
-            return core._run_files(folder, status, limit, cursor, since, within)
+            return core._run_files(folder, status, limit, cursor, since, within, prop)
+
+    def properties(self, *, within: list[str] | None = None, folder: str = "") -> dict:
+        """`props` (each note's path -> its frontmatter as it is on disk now),
+        `unreadable` (the notes whose block is not a mapping, or that could not
+        be opened) and `notes`, how many were walked. `prop` on `search` and
+        `files` filters on this; a criterion without both halves raises ValueError."""
+        with self._entered(within) as within:
+            return core._run_properties(folder, within)
 
     def walk(self, folder: str = "", *, within: list[str] | None = None) -> list[tuple[str, Path | None]]:
         """A list, not core's generator: a generator would read the root at its

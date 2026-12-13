@@ -26,6 +26,7 @@ import orjson
 import yaml
 from pydantic import Field
 
+from silica_core import properties
 from silica_core.config import CONFIG
 from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
 from silica_core.kernel.code.codeunits import outline as _code_outline
@@ -733,14 +734,15 @@ def _notes() -> dict[str, float]:
     return _inventory()[0]
 
 
-def _inventory(base: Path | None = None,
-               allowed: Callable[[str], bool] | None = None) -> tuple[dict[str, float], list[str]]:
+def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None = None,
+               walked: list[properties.Walked] | None = None) -> tuple[dict[str, float], list[str]]:
     """`_notes()` and, from the same walk, the documents the index holds no
     text for because nothing extracted it: an office file, an e-book, a
     recording with no `.md` beside it, which `silica_files` calls
     `unconverted`. A search needs both, and a second walk for the count was
     paid on every call (0.032 s on 3,202 files, silica-agent's own walk on
-    alex_second_brain, 2026-11-04)."""
+    alex_second_brain, 2026-11-04). `walked` is filled with each document and
+    its stat, for a filter by property."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS
 
     out: dict[str, float] = {}
@@ -751,9 +753,12 @@ def _inventory(base: Path | None = None,
         suffix = os.path.splitext(path)[1].lower()
         if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(Path(path), allowed) is None):
             try:
-                out[rel] = os.stat(path).st_mtime
+                st = os.stat(path)
             except OSError:
                 continue
+            out[rel] = st.st_mtime
+            if walked is not None:
+                walked.append((rel, path, st))
             if allowed is not None and suffix == ".pdf" and Path(path).with_suffix(".md").is_file() \
                     and not _pdf_text(rel, Path(path))[0]:
                 unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
@@ -780,6 +785,12 @@ def walk(folder: str = "", within: list[str] | None = None):
     ValueError, as every root-relative path here does. With `within`, an
     allow-list of root-relative folders or files, only what it admits is
     yielded: the rest reads as absent."""
+    return ((rel, None if full is None else Path(full)) for rel, full in _strings_under(folder, within))
+
+
+def _strings_under(folder: str, within: list[str] | None):
+    """`walk` before its Paths, 2 us each: a caller that keeps the notes alone
+    does not pay them for every attachment."""
     allowed = _admission(within)
     try:
         base = _root() / _rel(folder) if folder.strip() else None
@@ -787,7 +798,28 @@ def walk(folder: str = "", within: list[str] | None = None):
         if allowed is not None and _lexical_rel_in_root(folder):
             return iter(())  # a link out of the root under a list: a folder that is not there
         raise
-    return _walk(base, allowed)
+    return _walk_strings(base, allowed)
+
+
+def _run_properties(folder: str = "", within: list[str] | None = None) -> dict:
+    """`Engine.properties`: what every note the walk admits says of itself, now."""
+    return properties.read_map((rel, full, st) for rel, full in _strings_under(folder, within)
+                               if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
+
+
+def _stat(full: str | Path) -> os.stat_result | None:
+    try:
+        return os.stat(full)
+    except OSError:
+        return None
+
+
+def _prop_scope(prop: list[str] | None, matched: properties.Matched) -> dict:
+    """What a reply under `prop` says of it, counted after the allow-list: a
+    key or a number from outside would tell of notes the caller may not see.
+    A note whose properties cannot be read passes no filter, so it is counted."""
+    return {"prop": prop, "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
+            **({"prop_unreadable": matched.unreadable} if matched.unreadable else {})}
 
 
 def _folder_is_hidden(base: Path, scope: str, allowed: Callable[[str], bool] | None) -> bool:
@@ -1275,6 +1307,19 @@ def _stem(rel: str) -> str:
 # 1. files
 # ---------------------------------------------------------------------------
 
+_PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`; case is ignored, and a "
+         "list matches by any element. `scope.prop_unknown` in the reply names the keys no note carries")
+
+
+def _bad_prop(prop: list[str] | None) -> dict | None:
+    """The tools' answer to a criterion `Engine` raises on."""
+    try:
+        properties.parse_criteria(prop)
+    except ValueError as e:
+        return _error("bad_argument", str(e))
+    return None
+
+
 @tool(cls="atomic")
 def silica_files(
     folder: Annotated[str, Field(description="Root-relative folder to list; empty = the whole root")] = "",
@@ -1282,6 +1327,7 @@ def silica_files(
     limit: Annotated[int, Field(description="Max entries per page")] = 200,
     cursor: Annotated[str, Field(description="`next_cursor` from the previous page")] = "",
     since: Annotated[str, Field(description="Only files modified after this time, ISO 8601 (2026-11-04, 2026-11-04T09:30, with or without an offset; local time without): what changed since a session you remember. Each row then carries `modified`; deletions are not listed")] = "",
+    prop: Annotated[list[str] | None, Field(description=_PROP)] = None,
 ) -> dict:
     """Ask what the index could see before trusting a search or calling
     absence. Inventory of the root and what the index did with each file: `indexed`
@@ -1298,18 +1344,19 @@ def silica_files(
     or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files"."""
-    return _run_files(folder, status, limit, cursor, since)
-
+    return _bad_prop(prop) or _run_files(folder, status, limit, cursor, since, prop=prop)
 
 def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str = "", since: str = "",
-               within: list[str] | None = None) -> dict:
+               within: list[str] | None = None, prop: list[str] | None = None) -> dict:
     """`silica_files` with an allow-list. Kept apart so the MCP tool's schema
     never shows `within`: the list is a caller's permission boundary, not a
     model's choice. Under it the reply is that of a root holding only the
     admitted files: the walk never yields the rest, so no row, count, total
-    or cursor is computed from them."""
+    or cursor is computed from them. Under `prop` too, for the notes that
+    carry it."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS, page_list, page_ranges
 
+    asked = properties.parse_criteria(prop)
     allowed = _admission(within)
     root = _root()
     try:
@@ -1341,16 +1388,19 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     entries: list[dict] = []
     partly: dict[str, int] = {}  # document -> how many of its pages nobody read; a PDF and its .md are one
     excluded_dirs = 0
-    for rel, full in _walk(base, allowed):
+    walked = [(rel, full, None if full is None else _stat(full)) for rel, full in _walk(base, allowed)]
+    matched = properties.matching(((rel, full, st) for rel, full, st in walked if full is not None and st is not None),
+                                  asked) if asked else None
+    for rel, full, st in walked:
+        if matched is not None and rel not in matched.paths:
+            continue
         if full is None:  # a directory not entered, or a file `.silicaignore` names
             excluded_dirs += rel.endswith("/")
             if cut is None:  # what the walk never entered has no date to compare
                 entries.append({"path": rel, "status": "excluded",
                                 "reason": "hidden" if rel.rstrip("/").rsplit("/", 1)[-1].startswith(".") else "ignore rule"})
             continue
-        try:
-            st = full.stat()
-        except OSError:
+        if st is None:
             continue
         if cut is not None and st.st_mtime <= cut:
             continue
@@ -1422,7 +1472,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         return _error("bad_argument", "cursor must be the next_cursor of a previous reply")
     page = entries[offset:offset + limit]
     truncated = offset + limit < len(entries)
-    return {"root": str(root), "total": len(entries), "files": page,
+    return {"root": str(root), **({"scope": _prop_scope(prop, matched)} if matched is not None else {}),
+            "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
             "excluded_dirs": excluded_dirs,
@@ -1631,6 +1682,7 @@ def silica_search(
     width: Annotated[int, Field(description="Characters in each hit's window")] = 600,
     queries: Annotated[list[str] | None, Field(description="More query groups, each ranked on its own and fused with `query` by rank: the concept in one, its identifiers in another")] = None,
     exclude: Annotated[list[str] | None, Field(description="Paths already read: their documents leave the ranking, so the hits are the next best and `unseen` counts what is left")] = None,
+    prop: Annotated[list[str] | None, Field(description=_PROP)] = None,
 ) -> dict:
     """For a question that names no identifier (what a behaviour is, where
     it is decided, why), call this before any grep (a Grep tool, or
@@ -1652,41 +1704,69 @@ def silica_search(
     found carries `dense` and coverage 0. In a source tree a hit's `section`
     is the symbol, `span` its lines, and `silica_read(path,
     section=<symbol>)` serves its body."""
-    return _run_search(query, folder, k, per_doc, width, queries, exclude)
+    return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop)
 
 
 def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, width: int = 600,
                 queries: list[str] | None = None, exclude: list[str] | None = None,
-                within: list[str] | None = None) -> dict:
+                within: list[str] | None = None, prop: list[str] | None = None) -> dict:
     """`silica_search` with an allow-list. Kept apart so the MCP tool's
     schema, which the agent pins, never shows `within`: the list is a
     caller's permission boundary, not a model's choice."""
+    asked = properties.parse_criteria(prop)
+    allowed = _admission(within)
+    scope = ""
+    if folder.strip():
+        try:
+            scope = _rel(folder)
+        except ValueError as e:
+            # a link out of the root under a list searches a folder holding nothing, as a missing one does
+            lexical_scope = _lexical_rel_in_root(folder) if allowed is not None else None
+            if not lexical_scope:
+                return _error("out_of_root", str(e))
+            scope = lexical_scope
     from silica_core import embeddings
     embeddings.retry_warm_up()
     embeddings.wait_vectors()  # before the lock below, which the warm-up needs to finish
-    live, unextracted = _inventory()
+    walked: list[properties.Walked] = []
+    live, unextracted = _inventory(walked=walked if asked else None)
+    if allowed is not None:
+        # the whole root's `unextracted` would count a document whose sidecar sits outside the list, and
+        # its `walked` a note outside it
+        walked = []
+        unextracted = _inventory(None, allowed, walked)[1]
     # A local-hybrid warm-up over a folder nothing has indexed yet: wait for
     # the first lexical index to land, this process's or another's, rather
     # than answer empty. Anything already on disk is served at once, even
     # while another process holds the build through its embedding phase.
     while index_state(live=live)["state"] == "cold" and embeddings.warmup_state()["state"] == "warming":
         embeddings.wait_lexical(0.5)
+    # before the lock too: the first filter of a process reads every note
+    matched = properties.matching((w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
     with _STORE_RW:
-        return _search(query, folder, k, per_doc, width, queries, live, unextracted, exclude, within)
+        reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, exclude, within,
+                        None if matched is None else matched.paths)
+    if matched is not None:
+        reply["scope"].update(_prop_scope(prop, matched))
+    return reply
 
 
-def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: list[str] | None,
-            live: dict[str, float], unextracted: list[str] | None = None,
-            exclude: list[str] | None = None, within: list[str] | None = None) -> dict:
+def _both(passing: frozenset[str], permitted: Callable[[str], bool]) -> Callable[[str], bool]:
+    return lambda key: key in passing and permitted(key)
+
+
+def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: list[str] | None,
+            live: dict[str, float], unextracted: list[str], exclude: list[str] | None,
+            within: list[str] | None, passing: frozenset[str] | None) -> dict:
+    """`passing`, the notes a filter by property lets through, narrows what
+    ranks and what is counted, and decides nothing else. Joined to `allowed` it
+    would also say which files may be named, and the PDF a note was converted
+    from passes no filter: every converted note would read `unverifiable`."""
     groups = [query] + [q for q in (queries or []) if q.strip()]
     # `within` is a confidentiality boundary (spec decision 3): `[]` scopes to
     # nothing, so every branch below tests `scoped`, never the list's truth.
-    # Built before the lazy build so a refused entry costs no work.
     scoped = within is not None
     allowed = _admission(within)
-    if scoped:
-        # the whole root's `unextracted` would count a document whose sidecar sits outside the list
-        unextracted = _inventory(None, allowed)[1]
     # The dense leg is the user's call, made at index time, not the caller's:
     # it runs whenever the vectors are there and the query may go to the
     # endpoint; otherwise the reply says why and the search stays lexical.
@@ -1728,6 +1808,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         meta = _load_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
     unit_allowed = _admission(within, units=True)
+    if passing is not None:  # a set, and no realpath of its own: its paths come from the walk the list admitted
+        unit_allowed = passing.__contains__ if unit_allowed is None else _both(passing, unit_allowed)
     # One name, never the whole store beside its scoped view: every statistic
     # below (idf, bm25, len, paths, paths_with, query_idf, near) reads `store`,
     # so none of them can reach a document outside the list by a missed rename.
@@ -1743,16 +1825,6 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     # ingress controller nginx annotations" read coverage 1.0 on "annotations".
     idf_absent = math.log(1 + (len(store) + 0.5) / 0.5)
     mass = (sum(known.values()) + idf_absent * len(absent)) or 1.0
-    scope = ""
-    if folder.strip():
-        try:
-            scope = _rel(folder)
-        except ValueError as e:
-            # a link out of the root under a list searches a folder holding nothing, as a missing one does
-            lexical_scope = _lexical_rel_in_root(folder) if scoped else None
-            if not lexical_scope:
-                return _error("out_of_root", str(e))
-            scope = lexical_scope
     rankings = [[d for d in store.bm25(q) if _paths.in_folder(d[0], scope)] for q in groups]
     # What the search could see: a relevant document among the unconverted or
     # the failed never ranks, and a term the corpus holds may still be absent
@@ -1760,7 +1832,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     # `unconverted` counted only the PDFs found empty until 2026-11-04, so a
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
-    unread = _unread_rows(scope, unextracted or [], allowed)
+    unread = [r for r in _unread_rows(scope, unextracted, allowed) if passing is None or r["path"] in passing]
     docs = {_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}
     # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
     partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}
@@ -1789,9 +1861,11 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         except Exception as e:  # the endpoint is the extension's business: the reply says so, the search stays lexical
             leg, hybrid = {"state": "failed", "hint": f"embeddings failed: {e}"}, False
         else:
+            # the vectors cover the whole root; ranking is per section, so
+            # dropping the rest after it leaves the allowed cosines as they are
+            if passing is not None:
+                dense_secs = {key: c for key, c in dense_secs.items() if key[0] in passing}
             if allowed is not None:
-                # the vectors cover the whole root; ranking is per section, so
-                # dropping the rest after it leaves the allowed cosines as they are
                 dense_secs = {key: c for key, c in dense_secs.items() if allowed(key[0])}
             # the dense ranking at the store's granularity: a note by its best
             # section, a code file unit by unit, so the fusion ranks like keys
