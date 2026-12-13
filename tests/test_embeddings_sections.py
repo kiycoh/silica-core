@@ -369,6 +369,19 @@ def test_two_programs_that_read_a_pdf_differently_share_its_vectors(root, tmp_pa
     assert (other["path"], other["section"], other.get("dense")) == ("book.pdf", "p. 2", first["dense"])
 
 
+@pytest.mark.parametrize("value", ["NaN", "Infinity"])
+def test_a_vector_that_is_not_numbers_is_refused(value):
+    """EmbeddingGemma 2 served by PyTorch in float16 answered NaN for 1,274 of 24,989 sections. They went into the store,
+    and the cosines they gave put every search out of order: MRR 0.71 instead of 0.87, and not a word about it (2026-12-13)."""
+    import httpx
+
+    from silica_core import embeddings
+    reply = '{"data": [{"index": 0, "embedding": [0.5, 0.5]}, {"index": 1, "embedding": [0.5, %s]}]}' % value
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=reply))) as client:
+        with pytest.raises(ValueError, match="1 text of 2"):
+            embeddings._post(client, "http://localhost:9/v1", ["a", "b"])
+
+
 def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
     """llama-server answers `/embeddings` with a bare list and `/v1/embeddings`
     with the shape asked for; the error said `list indices must be integers`."""

@@ -356,7 +356,12 @@ def _post(client: Any, base: str, texts: list[str]) -> list[list[float]]:
     if not isinstance(reply, dict) or "data" not in reply:
         raise ValueError(f"{base}/embeddings answered no `data`: SILICA_EMBEDDING_BASE_URL has to end in "
                          "the API's own path, /v1 for llama-server")
-    return [d["embedding"] for d in sorted(reply["data"], key=lambda d: d["index"])]
+    vecs = [d["embedding"] for d in sorted(reply["data"], key=lambda d: d["index"])]
+    # Refused and not stored: one cosine that is no number puts a whole ranking out of order, and nothing would say so
+    if bad := sum(not math.isfinite(sum(vec)) for vec in vecs):
+        raise ValueError(f"{base}/embeddings answered a vector that is not numbers for {bad} text{'s' * (bad > 1)} of {len(vecs)}: "
+                         "the model overflows the precision it is served in (EmbeddingGemma 2 does in float16; bfloat16 and float32 hold it)")
+    return vecs
 
 
 def unit_text(stem: str, title: str, part: str) -> str:
