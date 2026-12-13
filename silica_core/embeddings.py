@@ -112,6 +112,7 @@ _wait_until: float | None = None
 _said_words_only = False
 _changed_model = ""  # what the next search says once about vectors made again
 _failed_at = 0.0
+_failures = 0  # in a row
 
 
 def set_retrieval(mode: str) -> None:
@@ -126,7 +127,7 @@ def set_retrieval(mode: str) -> None:
     questions in plain language (SWE-QA): MRR 0.68 with it, 0.47 by words alone.
     An agent asked for a repository's decision records found them no more often
     with it (35 questions, +0.029, 95% interval -0.051 to +0.108)."""
-    global _said_words_only
+    global _said_words_only, _failures
     if mode not in ("lexical", "local-hybrid"):
         raise ValueError(f"retrieval must be lexical or local-hybrid, not {mode!r}")
     _MODE.clear()
@@ -134,6 +135,7 @@ def set_retrieval(mode: str) -> None:
     _LEXICAL.clear()
     _forget_wait()
     _said_words_only = False
+    _failures = 0
     if mode == "local-hybrid":
         CONFIG.embedding_base_url = CONFIG.embedding_api_key = ""
         if not _local_model():
@@ -212,10 +214,12 @@ def changed_model() -> str:
 def retry_warm_up() -> None:
     """Start over a warm-up that failed at a server of ours, a minute after it
     did: the card another program filled at the session's start may be free by
-    now, and a build that lost its server goes on from what it saved."""
+    now, and a build that lost its server goes on from what it saved. Each failure
+    after doubles the wait: what fails the same way at every build, a text the
+    server refuses, would be sent again every minute for as long as anybody searches."""
     from silica_core import models
 
-    if _MODE["state"] == "failed" and time.monotonic() - _failed_at >= models._RESPAWN_S \
+    if _MODE["state"] == "failed" and time.monotonic() - _failed_at >= models._RESPAWN_S * 2 ** (_failures - 1) \
             and models.is_ours(CONFIG.embedding_base_url):
         warm_up()
 
@@ -229,11 +233,13 @@ def warm_up() -> threading.Thread:
     from silica_core import models
 
     def failed(why: str) -> None:
-        global _failed_at
+        global _failed_at, _failures
         _failed_at = time.monotonic()
+        _failures += 1
         _MODE.update(state="failed", hint=why)
 
     def run() -> None:
+        global _failures
         try:
             core.build_index()
             if not enabled():
@@ -253,6 +259,7 @@ def warm_up() -> threading.Thread:
                 failed(out["error"]["hint"])
             else:
                 _MODE.update(state="ready")
+                _failures = 0
         finally:
             _LEXICAL.set()
             _SETTLED.set()
@@ -315,8 +322,9 @@ def _static_model():
     return _M2V[1]
 
 
-def embed_texts(texts: list[str]) -> list[list[float]]:
-    """One vector per text, in order. Raises on a refused or unreachable endpoint."""
+def embed_texts(texts: list[str]) -> list[list[float] | None]:
+    """One vector per text, in order, None where the endpoint answered one that
+    is not numbers (`_post`). Raises on a refused or unreachable endpoint."""
     if _local_model():
         return [[float(x) for x in v] for v in _static_model().encode(texts)]
     import httpx
@@ -330,7 +338,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     # 10 s it is stuck. An endpoint of the user's may be loading its model, and keeps the long wait.
     read = 10.0 if len(texts) == 1 and models.is_ours(base) else 120.0
     headers = {"Authorization": f"Bearer {CONFIG.embedding_api_key}"} if CONFIG.embedding_api_key else {}
-    out: list[list[float]] = []
+    out: list[list[float] | None] = []
     # A server on this machine is asked directly: httpx sends 127.0.0.1 to HTTP_PROXY too, unless NO_PROXY names it
     with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=read, write=10.0, pool=5.0), headers=headers,
                       trust_env=remote_host() is not None) as client:
@@ -343,7 +351,20 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     return out
 
 
-def _post(client: Any, base: str, texts: list[str]) -> list[list[float]]:
+# One cosine that is no number puts a whole ranking out of order, and nothing would say so. Such a text has no vector,
+# alone: refusing its whole request ended every build at the same batch, and what came after never had one.
+_NOT_NUMBERS = ("the model answered vectors that are not numbers, as one does that overflows the precision it is served in "
+                "(EmbeddingGemma 2 does in float16; bfloat16 and float32 hold it)")
+
+
+def _numbers(vec: list[float]) -> bool:
+    try:
+        return math.isfinite(sum(vec))
+    except TypeError:  # llama-server's JSON has no NaN, and writes it `null`
+        return False
+
+
+def _post(client: Any, base: str, texts: list[str]) -> list[list[float] | None]:
     r = client.post(f"{base}/embeddings", json={"model": CONFIG.embedding_model, "input": texts})
     if r.is_error and "too large to process" in r.text:
         # llama-server refuses the whole request for one text with more tokens than its batch, and one page of hex
@@ -358,12 +379,7 @@ def _post(client: Any, base: str, texts: list[str]) -> list[list[float]]:
     if not isinstance(reply, dict) or "data" not in reply:
         raise ValueError(f"{base}/embeddings answered no `data`: SILICA_EMBEDDING_BASE_URL has to end in "
                          "the API's own path, /v1 for llama-server")
-    vecs = [d["embedding"] for d in sorted(reply["data"], key=lambda d: d["index"])]
-    # Refused and not stored: one cosine that is no number puts a whole ranking out of order, and nothing would say so
-    if bad := sum(not math.isfinite(sum(vec)) for vec in vecs):
-        raise ValueError(f"{base}/embeddings answered a vector that is not numbers for {bad} text{'s' * (bad > 1)} of {len(vecs)}: "
-                         "the model overflows the precision it is served in (EmbeddingGemma 2 does in float16; bfloat16 and float32 hold it)")
-    return vecs
+    return [d["embedding"] if _numbers(d["embedding"]) else None for d in sorted(reply["data"], key=lambda d: d["index"])]
 
 
 def unit_text(stem: str, title: str, part: str) -> str:
@@ -512,6 +528,21 @@ def _without_misplaced_pdfs(meta: dict) -> dict:
     return {**meta, "docs": kept, "stale_pdfs": len(docs) - len(kept)}
 
 
+def _without_rows_that_are_not_numbers(meta: dict, rows: _Rows) -> dict:
+    """`meta` without the documents a version that stored such a vector left one
+    of: the next build finds them missing and asks again."""
+    if math.isfinite(sum(rows.scales)):
+        return meta
+    return {**meta, "docs": {rel: d for rel, d in meta["docs"].items()
+                             if math.isfinite(sum(rows.scales[d["row"]:d["row"] + len(d["offsets"])]))}}
+
+
+def no_vector_hint() -> str:
+    """How many sections the model had no vector for, and why; "" when none."""
+    n = (load() or ({},))[0].get("no_vector", 0)
+    return f"{n} section{'s' * (n > 1)} found by words alone: {_NOT_NUMBERS}" if n else ""
+
+
 def load() -> tuple[dict, _Rows] | None:
     """(meta, rows) or None when nothing is embedded yet. Cached across calls
     while the map is unchanged: the rows are megabytes."""
@@ -538,7 +569,7 @@ def load() -> tuple[dict, _Rows] | None:
                 rows = _from_float32(raw, n, dim)
     except (OSError, ValueError, TypeError):
         return None
-    if meta.get("unit") != "section" or not meta.get("docs") or rows is None:
+    if meta.get("unit") != "section" or rows is None or not (meta := _without_rows_that_are_not_numbers(meta, rows)).get("docs"):
         return None
     _CACHE = (stamp, meta, rows)
     return _current(meta, rows)
@@ -568,7 +599,9 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
     the next one does the rest: that library's first build is 2 h on a
     laptop CPU, and a build that saved only at its end restarted from zero
     each time the app closed before it did. `progress(done, total)` after
-    each document of the ones to embed. Returns {docs, sections, embedded, model}."""
+    each document of the ones to embed. Returns {docs, sections, embedded, model},
+    and `no_vector` when the model had none for some sections: they are counted on
+    their document and asked again when the file changes, or by `rebuild`."""
     loaded = None if rebuild else load()
     meta: dict
     if loaded:
@@ -587,7 +620,7 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
         n = len(d["offsets"])
         scales.frombytes(rows.scales[d["row"]:d["row"] + n].cast("B"))
         codes += rows.codes[d["row"] * dim:(d["row"] + n) * dim].cast("B")
-        docs[rel] = {"mtime": d["mtime"], "offsets": d["offsets"], "row": row}
+        docs[rel] = {**d, "row": row}
         row += n
     # Nothing to embed and nothing gone leaves the store on disk the one this
     # build would write: every refresh a search makes lands there, and each
@@ -604,16 +637,22 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
             # Several small documents share one request, as one list did before.
             if batch and (done == len(todo) or sum(len(s) for _r, _m, s in batch) >= _BATCH):
                 texts = [CONFIG.embedding_doc_prefix + text for _r, _m, s in batch for _off, text in s]
-                vecs = embed_texts(texts)
-                if dim and len(vecs[0]) != dim:  # the endpoint answers in another width: not the same model
+                answered = iter(embed_texts(texts))
+                got = [(brel, bmt, len(s), [(off, vec) for (off, _t), vec in zip(s, answered) if vec is not None])
+                       for brel, bmt, s in batch]
+                vecs = [vec for _r, _m, _n, kept in got for _off, vec in kept]
+                if not vecs and not row:
+                    raise ValueError(_NOT_NUMBERS)  # none so far: the server, not a text
+                if vecs and dim and len(vecs[0]) != dim:  # the endpoint answers in another width: not the same model
                     scales, codes, docs, row, dim = array("f"), bytearray(), {}, 0, 0
-                dim = dim or len(vecs[0])
+                dim = dim or (len(vecs[0]) if vecs else 0)
                 new_scales, new_codes = _quantize(vecs)
                 scales.extend(new_scales)
                 codes += new_codes
-                for brel, bmt, s in batch:
-                    docs[brel] = {"mtime": bmt, "offsets": [off for off, _t in s], "row": row}
-                    row += len(s)
+                for brel, bmt, asked, kept in got:
+                    docs[brel] = {"mtime": bmt, "offsets": [off for off, _v in kept], "row": row,
+                                  **({"no_vector": asked - len(kept)} if len(kept) < asked else {})}
+                    row += len(kept)
                 embedded += len(texts)
                 batch, dirty = [], True
                 if time.monotonic() - last_save > _SAVE_S:
@@ -626,8 +665,13 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
         # vector has nothing to save.
         if dirty and (docs or not todo):
             _save(scales, codes, docs, row, dim)
-    return {"docs": len(docs), "sections": row, "embedded": embedded,
+    return {"docs": len(docs), "sections": row, "embedded": embedded, **_no_vector(docs),
             "model": CONFIG.embedding_model if dirty else meta["model"]}
+
+
+def _no_vector(docs: dict) -> dict[str, int]:
+    n = sum(d.get("no_vector", 0) for d in docs.values())
+    return {"no_vector": n} if n else {}
 
 
 def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> None:
@@ -635,7 +679,7 @@ def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> N
     the old meta against longer rows, which `load` refuses by length, so it
     is served lexically and never against rows that are not its own."""
     meta = {"model": CONFIG.embedding_model, "doc_prefix": CONFIG.embedding_doc_prefix, "unit": "section",
-            "pdf_pages": _PDF_PAGES, "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time()}
+            "pdf_pages": _PDF_PAGES, "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time(), **_no_vector(docs)}
     path = _meta_path()  # once: the name depends on what is on disk, and rows and map must land under the same one
     _paths.atomic_write_bytes(path.with_suffix(".q8"), scales.tobytes() + bytes(codes))
     _paths.atomic_write_bytes(path, orjson.dumps(meta))
@@ -696,7 +740,10 @@ def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], d
     if loaded is None:
         return [], {}
     meta, rows = loaded
-    q = _unit(embed_texts([CONFIG.embedding_query_prefix + query])[0])
+    vec = embed_texts([CONFIG.embedding_query_prefix + query])[0]
+    if vec is None:
+        raise RuntimeError(_NOT_NUMBERS)
+    q = _unit(vec)
     if len(q) != meta["dim"]:
         raise RuntimeError(f"the endpoint answered {len(q)} dimensions, the store holds {meta['dim']}: run `silica-core index --embed --rebuild`")
     scores = _scores(rows, q)

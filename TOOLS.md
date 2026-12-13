@@ -334,6 +334,15 @@ local-hybrid`, what the plugin and `silica-core setup` run, with the models of
 when they are already on disk and only have to be loaded, a start's first searches wait for them, 3 s in all),
 `no_vectors` (run `silica-core index --embed`), `consent_required` (the host
 below), `failed` (what the endpoint or the warm-up answered, in `hint`).
+A build that stopped part-way leaves `ready`, with the vectors made until then
+and the reason in `hint`; the server's warm-up tries again after one minute,
+then two, then four.
+
+A section the model answers with a vector that is not numbers (NaN, infinity,
+`null`) gets none and is found by its words. It takes no other section with it.
+`hint` says how many there are and why, `silica-core doctor` too, and the
+build's reply counts them in `embeddings.no_vector`. They are asked again when
+their file changes, or by `silica-core index --embed --rebuild`.
 
 With the leg, the document ranking fuses BM25 with each document's best
 section cosine, and inside the top documents the section ranking fuses BM25

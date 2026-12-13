@@ -1697,7 +1697,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         leg = {"state": "off", **embeddings.words_only_hint()}
     elif warm["state"] == "warming":
         leg = {"state": "warming", "hint": "the vectors are building in the background; this search is lexical"}
-    elif warm["state"] == "failed":
+    # with a static model too: one that did not load would be looked for on the network at every search
+    elif warm["state"] == "failed" and (embeddings._local_model() or embeddings.load() is None):
         leg = {"state": "failed", "hint": warm["hint"]}
     elif embeddings.load() is None:
         leg = {"state": "no_vectors", "hint": "run `silica-core index --embed`"}
@@ -1706,9 +1707,13 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
                "run `silica-core index --embed --allow-remote` once to allow it"}
     else:
         leg = {"state": "ready"}
-        if stale := (embeddings.load() or ({},))[0].get("stale_pdfs"):
-            leg["hint"] = (f"{stale} PDF ranked by words alone: their vectors are from a version that cut the pages "
-                           "in the wrong place; run `silica-core index --embed`")
+        stale = (embeddings.load() or ({},))[0].get("stale_pdfs")
+        hints = [f"{stale} PDF ranked by words alone: their vectors are from a version that cut the pages "
+                 "in the wrong place; run `silica-core index --embed`" if stale else "", embeddings.no_vector_hint(),
+                 # A build that stopped leaves the vectors it had, and the server may be back: whether it is, the question tells
+                 f"the last build of the vectors did not end: {warm['hint']}" if warm["state"] == "failed" else ""]
+        if said := "; ".join(filter(None, hints)):
+            leg["hint"] = said
     if changed := embeddings.changed_model():
         leg["hint"] = f"{leg['hint']}; {changed}" if "hint" in leg else changed
     hybrid = leg["state"] == "ready"

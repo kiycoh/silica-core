@@ -369,17 +369,121 @@ def test_two_programs_that_read_a_pdf_differently_share_its_vectors(root, tmp_pa
     assert (other["path"], other["section"], other.get("dense")) == ("book.pdf", "p. 2", first["dense"])
 
 
-@pytest.mark.parametrize("value", ["NaN", "Infinity"])
-def test_a_vector_that_is_not_numbers_is_refused(value):
+@pytest.mark.parametrize("vector", ["[0.5, NaN]", "[0.5, Infinity]", "[0.5, null]", "[null, null]"])
+def test_a_vector_that_is_not_numbers_is_no_vector(vector):
     """EmbeddingGemma 2 served by PyTorch in float16 answered NaN for 1,274 of 24,989 sections. They went into the store,
-    and the cosines they gave put every search out of order: MRR 0.71 instead of 0.87, and not a word about it (2026-12-13)."""
+    and the cosines they gave put every search out of order: MRR 0.71 instead of 0.87, and not a word about it
+    (2026-12-13). llama-server's JSON has no NaN and writes `null`."""
     import httpx
 
     from silica_core import embeddings
-    reply = '{"data": [{"index": 0, "embedding": [0.5, 0.5]}, {"index": 1, "embedding": [0.5, %s]}]}' % value
+    reply = '{"data": [{"index": 0, "embedding": [0.5, 0.5]}, {"index": 1, "embedding": %s}]}' % vector
     with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=reply))) as client:
-        with pytest.raises(ValueError, match="1 text of 2"):
-            embeddings._post(client, "http://localhost:9/v1", ["a", "b"])
+        assert embeddings._post(client, "http://localhost:9/v1", ["a", "b"]) == [[0.5, 0.5], None]
+
+
+def _none_for(word):
+    """An embedder with no vector for the texts that hold `word`."""
+    return lambda texts: [None if word in text else vec for text, vec in zip(texts, fake_embed(texts))]
+
+
+def test_a_text_without_a_vector_takes_nobody_with_it_and_is_counted(root, monkeypatch):
+    """One ended the build, and every build after it, at the same batch: what came later never had a vector."""
+    from silica_core import embeddings
+
+    monkeypatch.setattr(embeddings, "_BATCH", 1)
+    monkeypatch.setattr(embeddings, "embed_texts", _none_for("automobile"))
+    built = root.build_index(embed=True)["embeddings"]
+    assert (built["docs"], built["sections"], built["no_vector"]) == (3, 3, 1)
+    leg = root.search("hound")["dense"]
+    assert leg["state"] == "ready" and leg["docs"] == 3
+    assert "1 section" in leg["hint"] and "not numbers" in leg["hint"] and "float16" in leg["hint"]
+    assert root.search("automobile")["hits"][0]["section"] == "Engines", "its words still find it"
+
+    from silica_core.config import CONFIG
+    from silica_core.onboarding.checks import check_embeddings
+    said = check_embeddings(CONFIG)
+    assert said.status == "warn" and "1 section" in said.detail and "index --embed --rebuild" in said.hint
+
+    # asked once a version of the file, not at every build
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: pytest.fail(f"asked again: {texts}"))
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
+    monkeypatch.setattr(embeddings, "embed_texts", fake_embed)
+    assert "no_vector" not in root.build_index(rebuild=True, embed=True)["embeddings"]
+    assert "hint" not in root.search("hound")["dense"]
+
+
+def test_a_document_with_no_vector_at_all_is_not_asked_again_either(root, monkeypatch):
+    from silica_core import embeddings
+
+    monkeypatch.setattr(embeddings, "embed_texts", _none_for("hound"))
+    assert root.build_index(embed=True)["embeddings"]["no_vector"] == 1
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: pytest.fail(f"asked again: {texts}"))
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
+
+
+def test_an_embedder_that_gives_no_vector_at_all_fails_the_build_with_the_cause(root, monkeypatch):
+    from silica_core import embeddings
+
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [None for _ in texts])
+    assert "not numbers" in root.build_index(embed=True)["error"]["hint"]
+    assert embeddings.load() is None
+
+
+def test_a_question_without_a_vector_is_searched_by_words_with_the_cause(root, monkeypatch):
+    from silica_core import embeddings
+
+    root.build_index(embed=True)
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [None])
+    reply = root.search("compaction")
+    assert reply["dense"]["state"] == "failed" and "not numbers" in reply["dense"]["hint"]
+    assert reply["hits"][0]["path"] == "c.md"
+
+
+def test_rows_that_are_not_numbers_are_dropped_on_load_and_made_again(root):
+    from array import array
+
+    from silica_core import embeddings
+    root.build_index(embed=True)
+    row = embeddings.load()[0]["docs"]["b.md"]["row"]
+    rows = embeddings._rows_path()
+    raw = bytearray(rows.read_bytes())
+    raw[4 * row:4 * row + 4] = array("f", [float("nan")]).tobytes()
+    rows.unlink()  # the process has the old file mapped
+    rows.write_bytes(bytes(raw))
+    embeddings._CACHE = None
+    assert set(embeddings.load()[0]["docs"]) == {"a.md", "c.md"}
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 1
+    assert set(embeddings.load()[0]["docs"]) == {"a.md", "b.md", "c.md"}
+
+
+def test_a_build_that_failed_leaves_the_vectors_it_had_searching(root, monkeypatch):
+    """The state of the last build turned the leg off for every search, with the vectors on disk and the server up."""
+    from silica_core import embeddings
+
+    root.build_index(embed=True)
+    monkeypatch.setitem(embeddings._MODE, "state", "failed")
+    monkeypatch.setitem(embeddings._MODE, "hint", "a server refused a text")
+    leg = root.search("hound")["dense"]
+    assert leg["state"] == "ready" and "a server refused a text" in leg["hint"]
+
+
+def test_a_warm_up_that_keeps_failing_is_tried_less_and_less_often(root, monkeypatch):
+    from silica_core import embeddings, models
+
+    clock = [1000.0]
+    monkeypatch.setattr(embeddings.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(models, "is_ours", lambda url: True)
+    monkeypatch.setattr(models, "wait_first_answer", lambda url: None)
+    monkeypatch.setattr(root, "build_index", lambda **kw: {"error": {"hint": "down"}} if kw.get("embed") else {})
+    embeddings.warm_up().join()
+    tried = []
+    real = embeddings.warm_up
+    monkeypatch.setattr(embeddings, "warm_up", lambda: tried.append(clock[0]) or real().join())
+    for _ in range(3600):  # an hour of searches, one a second
+        clock[0] += 1
+        embeddings.retry_warm_up()
+    assert tried[0] == 1060 and len(tried) <= 7
 
 
 def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
@@ -428,16 +532,17 @@ def test_each_model_keeps_its_own_vectors_beside_the_others(root, tmp_path, monk
     from silica_core.config import CONFIG
 
     root.build_index(embed=True)
-    first = (tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()
+    store = embeddings._meta_path(), embeddings._rows_path()
+    first = [file.read_bytes() for file in store]
     monkeypatch.setattr(CONFIG, "embedding_model", "vendor/another model")
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
-    assert ((tmp_path / ".idx" / "embed.json").read_bytes(), (tmp_path / ".idx" / "embed.q8").read_bytes()) == first
+    assert [file.read_bytes() for file in store] == first
     assert embeddings.load()[0]["model"] == "vendor/another model" and embeddings.other_models() == ["fake"]
 
     # back to the first: only what changed meanwhile is embedded
     (tmp_path / "a.md").write_text("# A\n\n## Alpha\n\nthe automobile drives on the road again\n", encoding="utf-8")
     monkeypatch.setattr(CONFIG, "embedding_model", "fake")
-    assert root.build_index(embed=True)["embeddings"]["embedded"] < 4
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 1
     assert embeddings.other_models() == ["vendor/another model"]
 
 
