@@ -84,8 +84,8 @@ the passage; the page beside it is the check.
 
 | Tool | Shell | Returns |
 |---|---|---|
-| `silica_files` | `silica-core files` | the inventory and what the index did with each file: `indexed`, `changed`, `excluded`, `failed`, `unconverted`; with `since`, only what changed after a time |
-| `silica_search` | `silica-core search` | ranked passages: path, section, line, BM25, matched terms, `coverage`, the query terms absent from the corpus and the corpus's closest spellings of them, what the search could not read, how many as strong matches it did not show (pass the read ones as `exclude` for the next), and on a converted note whether its original changed since |
+| `silica_files` | `silica-core files` | the inventory and what the index did with each file: `indexed`, `changed`, `excluded`, `failed`, `unconverted`; with `since`, only what changed after a time; with `prop`, only the notes that carry a property |
+| `silica_search` | `silica-core search` | ranked passages: path, section, line, BM25, matched terms, `coverage`, the query terms absent from the corpus and the corpus's closest spellings of them, what the search could not read, how many as strong matches it did not show (pass the read ones as `exclude` for the next), and on a converted note whether its original changed since; with `prop`, among the notes that carry a property alone |
 | `silica_read` | `silica-core read` | a slice by lines or by heading (a page, in a PDF), the outline, and a `version` to carry forward |
 | `silica_code_pack` | `silica-core code-pack` | an AST context pack for one source file inside a character budget |
 | `silica_write_note` | `silica-core write-note` | one atomic write, linted for structure and unresolved wikilinks |
@@ -129,6 +129,8 @@ eng = Engine("path/to/folder")
 eng.search("compaction", within=["projects/lsm"])
 eng.read("projects/lsm/notes.md", section="Flush", within=["projects/lsm"])
 eng.files(within=["projects/lsm"])
+eng.search("compaction", prop=["status: open"])
+eng.properties(folder="projects")["props"]   # each note's path and its frontmatter, now
 ```
 
 One `Engine` is live per process: constructing another retires the first.
@@ -165,6 +167,27 @@ showed the failure it fixes ([TOOLS.md](TOOLS.md) has the numbers):
 - `terms_near` offers the corpus's closest spelling of an absent word (`quitanllu` → `quitanlu`) instead of leaving a misspelt name to read as absent.
 - `unseen` counts the ranked documents as strong as the weakest shown that were not shown; `exclude` takes the paths already read and serves the next ones, so a long list is paged instead of re-fetched.
 - `silica_files(since=…)` lists only what changed after a time, dated: what changed since the last session.
+
+## Notes by property
+
+Both tools take `prop`, a list of `key: value` read in the notes' frontmatter:
+
+```
+silica_files(prop=["status: open"])
+silica_search("payment terms", prop=["type: contract", "company: [[Acme]]"])
+```
+
+A note passes when it carries all of them. Case is ignored, quotes around the
+value too, and a list passes by any of its elements. Write a link in
+frontmatter between quotes, `company: "[[Acme]]"`: without them YAML reads a
+list inside a list. The frontmatter is read from the disk at every call, so an
+edit counts at once and no index has to be rebuilt.
+
+A filtered search ranks as if the folder held only the notes that pass. Its
+`scope` says how many they are (`prop_docs`), which keys no note carries, often
+a typo (`prop_unknown`), and how many notes have a frontmatter that cannot be
+read and so pass no filter (`prop_unreadable`). Only Markdown notes have
+properties: a PDF is found through the `.md` converted from it.
 
 ## Benchmarks
 
