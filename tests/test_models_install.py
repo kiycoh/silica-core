@@ -261,6 +261,21 @@ def test_a_git_folder_gets_potion_with_a_source_file_and_the_pair_without(machin
     assert (CONFIG.embedding_base_url == CONFIG.rerank_base_url == "") is source_file
 
 
+def test_a_source_file_git_ignores_does_not_make_a_folder_one_of_code(tmp_path, monkeypatch):
+    """`uv venv venv` in a folder of documents writes `venv/bin/activate_this.py`, and the folder went to potion."""
+    from silica_core.kernel.vault_manifest import searched_as_code
+
+    root = _git_folder(tmp_path, monkeypatch)
+    for rel in ("paper.md", "venv/bin/activate_this.py", "venv/città/mòdulo.py", "zz/main.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x = 1\n", encoding="utf-8")
+    assert "venv/bin/activate_this.py" in searched_as_code()
+    (root / ".gitignore").write_text("venv/\n", encoding="utf-8")
+    assert "zz/main.py" in searched_as_code()
+    (root / "zz" / "main.py").unlink()
+    assert searched_as_code() is None
+
+
 def _git_folder(tmp_path, monkeypatch) -> Path:
     import subprocess
 

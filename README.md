@@ -290,7 +290,8 @@ This is what the Claude Code plugin and every entry `silica-core setup` writes d
 Without the models, the first search of a session in a folder of documents says
 in its `dense` field that it ranked by words alone, and which command adds them.
 
-A folder counts as code when it is under git and holds at least one source file.
+A folder counts as code when it is under git and holds at least one source file
+that git does not ignore: the `venv/` of a folder of documents does not make it one.
 Notes and PDFs kept under git are documents, and so are configuration, data and
 web pages (`.json`, `.yaml`, `.toml`, `.ini`, `.cfg`, `.html`, `.css`). What
 `.silicaignore` names, hidden folders and dependencies such as `node_modules` are
