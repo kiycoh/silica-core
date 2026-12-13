@@ -344,6 +344,31 @@ def test_vectors_of_pdf_pages_cut_in_the_wrong_place_are_not_served_and_are_made
     assert embeddings.build([*units, ("book.pdf", 1.0, secs)])["embedded"] == 0
 
 
+def test_two_programs_that_read_a_pdf_differently_share_its_vectors(root, tmp_path, monkeypatch):
+    """The vectors were named by where a page starts in the text, and silica-agent reads a PDF's text with a reader of its
+    own: of the 18,167 pages of a vault it had embedded, the plugin found 390 by meaning (2026-12-13)."""
+    from tests.doc_factory import pdf_bytes
+
+    class Wordier:
+        name = "wordier/1"
+
+        def __call__(self, full):
+            return ["compaction merges memtable runs, and says so at greater length", "An automobile has an engine and wheels."]
+
+    (tmp_path / "a.md").unlink()
+    (tmp_path / "book.pdf").write_bytes(pdf_bytes(["compaction merges memtable runs", "An automobile has an engine and wheels."]))
+    monkeypatch.setattr(root, "_PDF_READER", None)
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 4
+    first = root.search("car")["hits"][0]
+    assert (first["path"], first["section"]) == ("book.pdf", "p. 2") and first["dense"] > 0.5
+
+    monkeypatch.setattr(root, "_PDF_READER", Wordier())
+    root._section_cache.clear()
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
+    other = root.search("car")["hits"][0]
+    assert (other["path"], other["section"], other.get("dense")) == ("book.pdf", "p. 2", first["dense"])
+
+
 def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
     """llama-server answers `/embeddings` with a bare list and `/v1/embeddings`
     with the shape asked for; the error said `list indices must be integers`."""

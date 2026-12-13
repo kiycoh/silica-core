@@ -1253,7 +1253,16 @@ def _embed_units(rel: str) -> list[tuple[int, str]]:
         parts = _sections_of(rel)[1]
     except OSError:
         return []
-    return [(off, embeddings.unit_text(_stem(rel), title, part)) for off, part, _tf, dl, title in parts if dl >= 3]
+    return [(_vector_name(rel, off, title), embeddings.unit_text(_stem(rel), title, part)) for off, part, _tf, dl, title in parts if dl >= 3]
+
+
+def _vector_name(rel: str, off: int, title: str) -> int:
+    """What the store of vectors calls a section: where it starts, and a PDF's
+    page its number. Two programs on one folder share the store and may each
+    read a PDF with a reader of their own, whose texts start a page at different
+    places: named by its start, a page embedded by one was never found by meaning
+    from the other (17,777 of 18,167 on a vault of silica-agent's, 2026-12-13)."""
+    return int(title.removeprefix("p. ")) if rel.lower().endswith(".pdf") else off
 
 
 def _stem(rel: str) -> str:
@@ -1851,6 +1860,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     text_all = " ".join(groups)
     weights = store.query_idf(_query_terms(text_all))
     secs: list[tuple[str, int, str, Counter, int, str]] = []
+    cosines: dict[tuple[str, int], float] = {}  # the pool's part of `dense_secs`, by where each section starts in the text read here
     texts: dict[str, str] = {}
     # A pooled part with no section (a list of parts, ADR-0181) is never a hit,
     # so counted `unseen` it held the count above 0 through every `exclude`
@@ -1871,6 +1881,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
             if not parts and path in sources:  # a plain note, a PDF, a code unit: `unseen` as on 0.13.0
                 unshowable.add(path)
             secs.extend((rel, off, part, tf, dl, title) for off, part, tf, dl, title in parts)
+            cosines.update(((rel, off), dense_secs[name]) for off, _part, _tf, _dl, title in parts
+                           if (name := (rel, _vector_name(rel, off, title))) in dense_secs)
     avg = (sum(s[4] for s in secs) / len(secs)) if secs else 1.0
 
     def bm25(tf: Counter, dl: int, terms: set) -> float:
@@ -1883,7 +1895,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     for path, off, part, tf, dl, title in secs:
         matched = {t for t in known if tf.get(t)}
         key = (path, off)
-        if not matched and key not in dense_secs:
+        if not matched and key not in cosines:
             continue
         scored[key] = (bm25(tf, dl, matched), part, matched, title)
         for gi, tg in enumerate(group_terms):
@@ -1895,7 +1907,7 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
     else:
         sec_lists: list[list[Any]] = [[key for _s, key in sorted(g, key=lambda x: (-x[0], x[1]))] for g in per_group]
         if hybrid:
-            sec_lists.append([key for key, _c in sorted(((key, c) for key, c in dense_secs.items() if key in scored),
+            sec_lists.append([key for key, _c in sorted(((key, c) for key, c in cosines.items() if key in scored),
                                                         key=lambda kv: (-kv[1], kv[0]))])
         fused_secs = _rrf(sec_lists)
         order = sorted(fused_secs, key=lambda key: (-fused_secs[key], key[0], key[1]))
@@ -1929,8 +1941,8 @@ def _search(query: str, folder: str, k: int, per_doc: int, width: int, queries: 
         if _is_code(path):  # the unit's lines, for a read of the whole symbol
             first = texts[path].count("\n", 0, off) + 1
             hit["span"] = [first, first + part.rstrip("\n").count("\n")]
-        if key in dense_secs:
-            hit["dense"] = round(dense_secs[key], 3)
+        if key in cosines:
+            hit["dense"] = round(cosines[key], 3)
         if key in rerank_scores:
             hit["rerank_score"] = round(rerank_scores[key], 3)
         if path.lower().endswith(".md"):

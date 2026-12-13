@@ -299,7 +299,7 @@ interval -0.051 to +0.108.
 ### If you used 0.15.0 or older
 
 The plugin and the entries `silica-core setup` writes used potion in every
-folder. In folders of code nothing changes. In folders of documents, notes kept
+folder. In folders of code it still does. In folders of documents, notes kept
 under git included:
 
 - **Without the models installed,** search is by words alone. The vectors potion
@@ -312,6 +312,10 @@ under git included:
 
 - **With the models installed,** the first session in each folder makes vectors
   with EmbeddingGemma 2. Potion's are kept. The command says so before it asks.
+
+In every folder where a search uses vectors, those of PDFs are made once more, in
+the first session after the update: they are now stored by page number, so that
+silica-agent and the plugin, which read a PDF's text differently, can share them.
 
 ### When a folder changes kind
 

@@ -490,7 +490,9 @@ def _from_float32(raw: memoryview, n: int, dim: int) -> _Rows:
 # 0.14.1, which wrote none, the pages were cut at offsets counted on other line
 # ends, so each vector holds text from further on: on five books 1,170 pages of
 # 1,421 shared under half their words with what was embedded (2026-12-13).
-_PDF_PAGES = 1
+# 1, 0.15.0's, named a page by where it starts in one reader's text; 2 by its
+# number (core._vector_name has the why).
+_PDF_PAGES = 2
 
 
 def _without_misplaced_pdfs(meta: dict) -> dict:
@@ -679,9 +681,10 @@ def _scores(rows: _Rows, q: array) -> list[float]:
 
 def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], dict[tuple[str, int], float]]:
     """Documents best first by their best section's cosine, and every section's
-    cosine keyed (rel, offset). A document whose file changed since it was
-    embedded (`live` mtime differs) is left out: its vectors describe text
-    that is no longer there. ([], {}) when nothing is embedded."""
+    cosine keyed (rel, offset), a PDF's page (rel, its number). A document
+    whose file changed since it was embedded (`live` mtime differs) is left out:
+    its vectors describe text that is no longer there. ([], {}) when nothing is
+    embedded."""
     loaded = load()
     if loaded is None:
         return [], {}
