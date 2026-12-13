@@ -115,10 +115,10 @@ def set_retrieval(mode: str) -> None:
     GPU's. By folder and not by file: one index holds the vectors of one model.
     Resets the warm-up.
 
-    Potion went on documents too until 2026-12-13. It stays on code: 20 questions
-    in plain language over a repository gave MRR 0.68 with it and 0.47 by words
-    alone, and on the searches agents write no gain was shown (+0.029, 95%
-    interval -0.051 to +0.108)."""
+    Potion went on documents too until 2026-12-13. It stays on code, on 20
+    questions in plain language (SWE-QA): MRR 0.68 with it, 0.47 by words alone.
+    An agent asked for a repository's decision records found them no more often
+    with it (35 questions, +0.029, 95% interval -0.051 to +0.108)."""
     global _said_words_only
     if mode not in ("lexical", "local-hybrid"):
         raise ValueError(f"retrieval must be lexical or local-hybrid, not {mode!r}")

@@ -446,7 +446,7 @@ def test_a_reranker_of_the_users_that_times_out_is_off_until_restart(machine, mo
     assert len(asked) == 1
 
 
-def test_doctor_names_the_command_and_what_it_installed(machine):
+def test_doctor_names_the_command_and_what_it_installed(machine, monkeypatch):
     from silica_core.config import CONFIG
     from silica_core.onboarding import checks
 
@@ -456,6 +456,8 @@ def test_doctor_names_the_command_and_what_it_installed(machine):
     assert "running" in checks.check_models(CONFIG).detail
     _stop(machine)
     assert "not running" in checks.check_models(CONFIG).detail
+    monkeypatch.setattr(CONFIG, "index_code", True)
+    assert "sources: [prose]" in checks.check_models(CONFIG).detail, "a folder of notes under git is one whose code is indexed"
 
 
 def test_the_command_asks_and_a_pipe_is_not_a_yes(machine, monkeypatch, capsys):

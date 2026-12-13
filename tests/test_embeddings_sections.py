@@ -358,3 +358,26 @@ def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
         200, json=[{"index": 0, "embedding": [[0.1, 0.2]]}], request=httpx.Request("POST", url)))
     with pytest.raises(ValueError, match="SILICA_EMBEDDING_BASE_URL.*/v1"):
         embeddings.embed_texts(["x"])
+
+
+def test_a_text_too_long_for_the_server_goes_by_its_beginning_and_takes_nobody_with_it(root, monkeypatch):
+    """llama-server answers 500 to the whole request for one text past its batch: 6,000 characters of hex are 5,301
+    tokens, of Chinese taken at random 12,497 (2026-12-13)."""
+    import httpx
+
+    from silica_core import embeddings
+    monkeypatch.undo()
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "http://127.0.0.1:9/v1")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+
+    def post(self, url, json):
+        request = httpx.Request("POST", url)
+        if any(len(text) > 100 for text in json["input"]):
+            return httpx.Response(500, request=request, json={"error": {"code": 500, "message": (
+                "input (5301 tokens) is too large to process. increase the physical batch size (current batch size: 4096)")}})
+        return httpx.Response(200, request=request, json={"data": [
+            {"index": i, "embedding": [float(len(text))]} for i, text in enumerate(json["input"])]})
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    assert embeddings.embed_texts(["short", "x" * 300, "also short"]) == [[5.0], [75.0], [10.0]]
