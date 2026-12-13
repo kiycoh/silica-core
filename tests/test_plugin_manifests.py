@@ -142,3 +142,15 @@ def test_hooks_json_names_the_mod_and_stays_valid_for_clients_without_mods():
     hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     assert hooks.get("hooks") == {}
     assert hooks["modules"] == ["./register.ts"]
+
+
+def test_the_readme_names_every_command_and_no_other():
+    """The owner's rule of 2026-12-13. `update` was missing, and nothing said so."""
+    import argparse
+    import re
+
+    from silica_core.cli import _parser
+
+    [sub] = [a for a in _parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    named = set(re.findall(r"(?:^|`)silica-core ([a-z][a-z-]*)", (ROOT / "README.md").read_text(encoding="utf-8"), re.M))
+    assert set(sub.choices) == named
