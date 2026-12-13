@@ -294,3 +294,67 @@ def test_a_build_stays_on_its_root_when_the_app_switches_vault_under_it(root, tm
     assert (tmp_path.parent / f"idx-{tmp_path.name}" / "embed.json").exists()
     assert not (tmp_path.parent / f"idx-{other.name}").exists(), "nothing of the old vault in the new one's folder"
     assert root.search("car")["dense"]["state"] == "no_vectors", "the new vault is served as its own"
+
+
+def _as_0_14_1_left_it(core, *, with_pdf: bool):
+    """The index and the vectors as that version wrote them: an older
+    tokenizer in one, nothing about the pages of a PDF in the other."""
+    import json
+
+    from silica_core import embeddings
+    meta = core._load_meta()
+    meta["tokenizer"] -= 1
+    core._paths.atomic_write_bytes(core._meta_path(), json.dumps(meta).encode())
+    vectors = json.loads(embeddings._meta_path().read_text())
+    del vectors["pdf_pages"]
+    if with_pdf:  # a.md's rows, under the name of a PDF
+        vectors["docs"]["book.pdf"] = vectors["docs"].pop("a.md")
+    embeddings._meta_path().write_text(json.dumps(vectors))
+
+
+def test_an_index_built_again_for_its_words_keeps_the_vectors(root, monkeypatch):
+    """`index --embed` after an update embedded everything again: 67 minutes of
+    GPU for 100,000 passages whose text had not changed (2026-12-13)."""
+    from silica_core import embeddings
+    root.build_index(embed=True)
+    _as_0_14_1_left_it(root, with_pdf=False)
+    asked = []
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: asked.extend(texts) or fake_embed(texts))
+    built = root.build_index(embed=True)
+    assert built["changed"] == 3 and built["embeddings"]["embedded"] == 0 and asked == []
+    assert root.search("car")["hits"][0]["path"] == "a.md"
+    assert root.build_index(rebuild=True, embed=True)["embeddings"]["embedded"] == 4, "asked for, it embeds again"
+
+
+def test_vectors_of_pdf_pages_cut_in_the_wrong_place_are_not_served_and_are_made_again(root, monkeypatch):
+    from silica_core import embeddings
+    root.build_index(embed=True)
+    _as_0_14_1_left_it(root, with_pdf=True)
+    root.build_index()
+    meta, _rows = embeddings.load()
+    assert set(meta["docs"]) == {"b.md", "c.md"}
+    leg = root.search("hound")["dense"]
+    assert leg["state"] == "ready" and leg["docs"] == 2 and "1 PDF" in leg["hint"] and "index --embed" in leg["hint"]
+
+    secs = [(0, "book › p. 1\nAn automobile has an engine.")]
+    units = [(rel, d["mtime"], lambda: pytest.fail("a note embedded again")) for rel, d in meta["docs"].items()]
+    assert embeddings.build([*units, ("book.pdf", 1.0, secs)])["embedded"] == 1
+    meta, _rows = embeddings.load()
+    assert "book.pdf" in meta["docs"] and not meta.get("stale_pdfs")
+    assert embeddings.build([*units, ("book.pdf", 1.0, secs)])["embedded"] == 0
+
+
+def test_an_address_without_v1_is_named_as_the_cause(root, monkeypatch):
+    """llama-server answers `/embeddings` with a bare list and `/v1/embeddings`
+    with the shape asked for; the error said `list indices must be integers`."""
+    import httpx
+
+    from silica_core import embeddings
+    monkeypatch.undo()
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "http://127.0.0.1:9")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+    monkeypatch.setattr(httpx.Client, "post", lambda self, url, **kw: httpx.Response(
+        200, json=[{"index": 0, "embedding": [[0.1, 0.2]]}], request=httpx.Request("POST", url)))
+    with pytest.raises(ValueError, match="SILICA_EMBEDDING_BASE_URL.*/v1"):
+        embeddings.embed_texts(["x"])

@@ -255,7 +255,11 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
             r = client.post(f"{base}/embeddings", headers=headers,
                             json={"model": CONFIG.embedding_model, "input": texts[i:i + _BATCH]})
             r.raise_for_status()
-            data = sorted(r.json()["data"], key=lambda d: d["index"])
+            reply = r.json()
+            if not isinstance(reply, dict) or "data" not in reply:
+                raise ValueError(f"{base}/embeddings answered no `data`: SILICA_EMBEDDING_BASE_URL has to end in "
+                                 "the API's own path, /v1 for llama-server")
+            data = sorted(reply["data"], key=lambda d: d["index"])
             out.extend(d["embedding"] for d in data)
     return out
 
@@ -339,6 +343,23 @@ def _from_float32(raw: memoryview, n: int, dim: int) -> _Rows:
     return _Rows(memoryview(scales), memoryview(codes).cast("b"), dim)
 
 
+# What the rows of a PDF were cut from, in the store's meta as `pdf_pages`. Up to
+# 0.14.1, which wrote none, the pages were cut at offsets counted on other line
+# ends, so each vector holds text from further on: on five books 1,170 pages of
+# 1,421 shared under half their words with what was embedded (2026-12-13).
+_PDF_PAGES = 1
+
+
+def _without_misplaced_pdfs(meta: dict) -> dict:
+    """`meta` without the PDFs whose vectors are of other pages, counted in
+    `stale_pdfs`; the next build finds them missing and embeds them."""
+    docs = meta.get("docs") or {}
+    if meta.get("pdf_pages") == _PDF_PAGES:
+        return meta
+    kept = {rel: d for rel, d in docs.items() if not rel.lower().endswith(".pdf")}
+    return {**meta, "docs": kept, "stale_pdfs": len(docs) - len(kept)}
+
+
 def load() -> tuple[dict, _Rows] | None:
     """(meta, rows) or None when nothing is embedded yet. Cached across calls
     while `embed.json` is unchanged: the rows are megabytes."""
@@ -351,7 +372,7 @@ def load() -> tuple[dict, _Rows] | None:
     if _CACHE is not None and _CACHE[0] == stamp:
         return _current(_CACHE[1], _CACHE[2])
     try:
-        meta = orjson.loads(_meta_path().read_bytes())
+        meta = _without_misplaced_pdfs(orjson.loads(_meta_path().read_bytes()))
         n, dim = int(meta.get("rows", 0)), int(meta.get("dim", 0))
         rows: _Rows | None = None
         if meta.get("codes") == "int8":
@@ -459,7 +480,7 @@ def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> N
     the old meta against longer rows, which `load` refuses by length, so it
     is served lexically and never against rows that are not its own."""
     meta = {"model": CONFIG.embedding_model, "doc_prefix": CONFIG.embedding_doc_prefix, "unit": "section",
-            "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time()}
+            "pdf_pages": _PDF_PAGES, "codes": "int8", "dim": dim, "docs": docs, "rows": rows, "built_at": time.time()}
     _paths.atomic_write_bytes(_rows_path(), scales.tobytes() + bytes(codes))
     _paths.atomic_write_bytes(_meta_path(), orjson.dumps(meta))
     _legacy_rows_path().unlink(missing_ok=True)
