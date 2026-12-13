@@ -419,8 +419,10 @@ def test_a_text_without_a_vector_takes_nobody_with_it_and_is_counted(root, monke
 def test_a_document_with_no_vector_at_all_is_not_asked_again_either(root, monkeypatch):
     from silica_core import embeddings
 
-    monkeypatch.setattr(embeddings, "embed_texts", _none_for("hound"))
-    assert root.build_index(embed=True)["embeddings"]["no_vector"] == 1
+    monkeypatch.setattr(embeddings, "_BATCH", 1)
+    monkeypatch.setattr(embeddings, "embed_texts", _none_for("a › "))  # the first to be asked: the build ended there
+    built = root.build_index(embed=True)["embeddings"]
+    assert (built["embedded"], built["no_vector"]) == (2, 2)
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts: pytest.fail(f"asked again: {texts}"))
     assert root.build_index(embed=True)["embeddings"]["embedded"] == 0
 
@@ -428,9 +430,15 @@ def test_a_document_with_no_vector_at_all_is_not_asked_again_either(root, monkey
 def test_an_embedder_that_gives_no_vector_at_all_fails_the_build_with_the_cause(root, monkeypatch):
     from silica_core import embeddings
 
-    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [None for _ in texts])
+    asked = []
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: asked.extend(texts) or [None for _ in texts])
+    monkeypatch.setattr(embeddings, "_SAVE_S", 0.0)
     assert "not numbers" in root.build_index(embed=True)["error"]["hint"]
-    assert embeddings.load() is None
+    assert embeddings.load() is None and len(asked) == 4
+    monkeypatch.setattr(embeddings, "_BATCH", 1)
+    monkeypatch.setattr(embeddings, "_NONE_AT_ALL", 2)
+    asked.clear()
+    assert "not numbers" in root.build_index(embed=True)["error"]["hint"] and len(asked) == 2, "not a whole library for nothing"
 
 
 def test_a_question_without_a_vector_is_searched_by_words_with_the_cause(root, monkeypatch):

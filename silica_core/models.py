@@ -166,7 +166,7 @@ def installed() -> dict[str, dict] | None:
     try:
         record = orjson.loads(_record().read_bytes())
         entries = {kind: record[kind] for kind in MODELS}
-        there = all(Path(entry[file]).is_file() for entry in entries.values() for file in ("binary", "model"))
+        there = all(entry["card"] and Path(entry[file]).is_file() for entry in entries.values() for file in ("binary", "model"))
         return entries if there else None
     except (OSError, ValueError, KeyError, TypeError):
         return None  # never installed, or deleted by hand: the search is the one without them
@@ -487,7 +487,8 @@ def _timed(entries: dict[str, dict]) -> tuple[float, float]:
     CONFIG.rerank_base_url = base_url(entries["rerank"])
     try:
         started = time.perf_counter()
-        embeddings.embed_texts(texts)
+        if None in embeddings.embed_texts(texts):  # a search and a build go on without such a vector; an install does not
+            raise ValueError(embeddings._NOT_NUMBERS)
         embedded = time.perf_counter()
         rerank.scores("when may a creditor object", passages)
         return len(texts) / (embedded - started), (time.perf_counter() - embedded) * 1000

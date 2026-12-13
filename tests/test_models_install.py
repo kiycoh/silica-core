@@ -44,7 +44,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(H.first_s); H.first_s = 0
         if "--embeddings" in sys.argv:
-            self.send({{"data": [{{"index": i, "embedding": [1.0, 0.0] if "compaction" in x.lower() else [0.0, 1.0]}} for i, x in enumerate(body["input"])]}})
+            self.send({{"data": [{{"index": i, "embedding": [None, None] if os.environ.get("STAND_IN_NULLS") else [1.0, 0.0] if "compaction" in x.lower() else [0.0, 1.0]}} for i, x in enumerate(body["input"])]}})
         else:
             self.send({{"results": [{{"index": i, "relevance_score": float(i)}} for i in range(len(body["documents"]))]}})
     def log_message(self, *a): pass
@@ -647,6 +647,12 @@ def test_a_python_whose_tarfile_has_no_filter_is_refused_before_any_download(mac
     monkeypatch.delattr(tarfile, "data_filter")
     assert machine.install(ask=lambda question: pytest.fail("asked")) == 1
     assert "3.11.4" in capsys.readouterr().out and machine.served == []
+
+
+def test_an_embedder_that_answers_no_numbers_is_not_installed(machine, monkeypatch, capsys):
+    monkeypatch.setenv("STAND_IN_NULLS", "1")
+    assert machine.install(ask=lambda question: True) == 1
+    assert "not numbers" in capsys.readouterr().out and machine.installed() is None
 
 
 def test_a_runtime_that_does_not_run_says_why(machine, monkeypatch, capsys):

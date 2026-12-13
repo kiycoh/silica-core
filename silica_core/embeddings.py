@@ -362,6 +362,9 @@ _NOT_NUMBERS = ("the model answered vectors that are not numbers, as one does th
                 "(EmbeddingGemma 2 does in float16; bfloat16 and float32 hold it)")
 
 
+_NONE_AT_ALL = 8 * _BATCH  # so many sections without one vector: it is the server, and the other thousands are not asked
+
+
 def _numbers(vec: list[float]) -> bool:
     try:
         return math.isfinite(sum(vec))
@@ -641,7 +644,7 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
     # build would write: every refresh a search makes lands there, and each
     # one rewrote the whole file (108 MB of float32 for silica-internal).
     dirty = not loaded or not _path_of(_mine()).exists() or len(keep) != len(meta["docs"]) or bool(meta.get("stale_pdfs"))
-    embedded, batch, last_save = 0, [], time.monotonic()
+    embedded, refused, batch, last_save = 0, 0, [], time.monotonic()
     if progress and todo:  # the stage is this one from its start: the first document may take minutes
         progress(0, len(todo))
     try:
@@ -656,8 +659,6 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
                 got = [(brel, bmt, len(s), [(off, vec) for (off, _t), vec in zip(s, answered) if vec is not None])
                        for brel, bmt, s in batch]
                 vecs = [vec for _r, _m, _n, kept in got for _off, vec in kept]
-                if not vecs and not row:
-                    raise ValueError(_NOT_NUMBERS)  # none so far: the server, not a text
                 if vecs and dim and len(vecs[0]) != dim:  # the endpoint answers in another width: not the same model
                     scales, codes, docs, row, dim = array("f"), bytearray(), {}, 0, 0
                 dim = dim or (len(vecs[0]) if vecs else 0)
@@ -668,17 +669,22 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
                     docs[brel] = {"mtime": bmt, "offsets": [off for off, _v in kept], "row": row,
                                   **({"no_vector": asked - len(kept)} if len(kept) < asked else {})}
                     row += len(kept)
-                embedded += len(texts)
+                embedded += len(vecs)
+                refused += len(texts) - len(vecs)
                 batch, dirty = [], True
-                if time.monotonic() - last_save > _SAVE_S:
+                if not row and refused >= _NONE_AT_ALL:
+                    break
+                if row and time.monotonic() - last_save > _SAVE_S:
                     _save(scales, codes, docs, row, dim)
                     last_save = time.monotonic()
             if progress:
                 progress(done, len(todo))
+        if refused and not row:
+            raise ValueError(_NOT_NUMBERS)
     finally:
         # On a failing embedder too: what was embedded before it stays embedded. One that failed before its first
         # vector has nothing to save.
-        if dirty and (docs or not todo):
+        if dirty and (row or not todo):
             _save(scales, codes, docs, row, dim)
     return {"docs": len(docs), "sections": row, "embedded": embedded, **_no_vector(docs),
             "model": CONFIG.embedding_model if dirty else meta["model"]}
