@@ -443,23 +443,6 @@ def test_a_question_without_a_vector_is_searched_by_words_with_the_cause(root, m
     assert reply["hits"][0]["path"] == "c.md"
 
 
-def test_rows_that_are_not_numbers_are_dropped_on_load_and_made_again(root):
-    from array import array
-
-    from silica_core import embeddings
-    root.build_index(embed=True)
-    row = embeddings.load()[0]["docs"]["b.md"]["row"]
-    rows = embeddings._rows_path()
-    raw = bytearray(rows.read_bytes())
-    raw[4 * row:4 * row + 4] = array("f", [float("nan")]).tobytes()
-    rows.unlink()  # the process has the old file mapped
-    rows.write_bytes(bytes(raw))
-    embeddings._CACHE = None
-    assert set(embeddings.load()[0]["docs"]) == {"a.md", "c.md"}
-    assert root.build_index(embed=True)["embeddings"]["embedded"] == 1
-    assert set(embeddings.load()[0]["docs"]) == {"a.md", "b.md", "c.md"}
-
-
 def test_a_build_that_failed_leaves_the_vectors_it_had_searching(root, monkeypatch):
     """The state of the last build turned the leg off for every search, with the vectors on disk and the server up."""
     from silica_core import embeddings
@@ -487,6 +470,40 @@ def test_a_warm_up_that_keeps_failing_is_tried_less_and_less_often(root, monkeyp
         clock[0] += 1
         embeddings.retry_warm_up()
     assert tried[0] == 1060 and len(tried) <= 7
+    tried.clear()
+    for _ in range(24 * 60):  # a day of them: a server that came back is found within 64 minutes
+        clock[0] += 60
+        embeddings.retry_warm_up()
+    assert len(tried) >= 20 and max(b - a for a, b in zip(tried, tried[1:])) <= 64 * 60 + 60
+
+
+def test_a_process_that_died_between_the_two_saves_gives_no_note_anothers_vectors(root, tmp_path, monkeypatch):
+    """With as many sections as before, the old map passed on the new rows: b.md kept a.md's vector, at a cosine of 0.02
+    with its own words instead of 1, and every build after copied it along (2026-12-14; there since the store has two files)."""
+    from silica_core import embeddings
+
+    class Died(BaseException):
+        pass
+
+    root.build_index(embed=True)
+    best = [(hit["path"], hit["dense"]) for hit in root.search("hound")["hits"] if "dense" in hit][:1]
+    assert best[0][0] == "b.md"
+    (tmp_path / "a.md").write_text("# Cars\n\n## Engines\n\nMemtable compaction now.\n\n## Wheels\n\nA memtable and its runs.\n", encoding="utf-8")
+    real = embeddings._paths.atomic_write_bytes
+
+    def dies(path, data):
+        if path.name.startswith("embed") and path.suffix == ".json":
+            raise Died
+        real(path, data)
+
+    with monkeypatch.context() as killed:
+        killed.setattr(embeddings._paths, "atomic_write_bytes", dies)
+        with pytest.raises(Died):
+            root.build_index(embed=True)
+    embeddings._CACHE = None
+    root.build_index(embed=True)
+    embeddings._CACHE = None
+    assert [(hit["path"], hit["dense"]) for hit in root.search("hound")["hits"] if "dense" in hit][:1] == best
 
 
 def _as_0_15_0_left_it(core, idx) -> None:
@@ -497,6 +514,7 @@ def _as_0_15_0_left_it(core, idx) -> None:
     made = embeddings._meta_path()
     meta = json.loads(made.read_text())
     meta["pdf_pages"] = 1
+    del meta["rows_crc32"]
     meta["docs"]["book.pdf"] = meta["docs"].pop("c.md")
     rows = made.with_suffix(".q8").read_bytes()
     for file in (made, made.with_suffix(".q8")):

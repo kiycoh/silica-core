@@ -39,6 +39,7 @@ import shlex
 import sys
 import threading
 import time
+import zlib
 from array import array
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Sequence
@@ -113,6 +114,7 @@ _said_words_only = False
 _changed_model = ""  # what the next search says once about vectors made again
 _failed_at = 0.0
 _failures = 0  # in a row
+_LONGEST_WAIT_S = 64 * 60.0  # without it, a day of failures would leave a server that came back alone for hours
 
 
 def set_retrieval(mode: str) -> None:
@@ -219,8 +221,8 @@ def retry_warm_up() -> None:
     server refuses, would be sent again every minute for as long as anybody searches."""
     from silica_core import models
 
-    if _MODE["state"] == "failed" and time.monotonic() - _failed_at >= models._RESPAWN_S * 2 ** (_failures - 1) \
-            and models.is_ours(CONFIG.embedding_base_url):
+    wait = min(models._RESPAWN_S * 2.0 ** (_failures - 1), _LONGEST_WAIT_S)
+    if _MODE["state"] == "failed" and time.monotonic() - _failed_at >= wait and models.is_ours(CONFIG.embedding_base_url):
         warm_up()
 
 
@@ -322,6 +324,11 @@ def _static_model():
     return _M2V[1]
 
 
+# One text is a search's question, and the search waits: our own server answers it in 15 ms (2026-12-13), so past this it
+# is stuck. An endpoint of the user's may be loading its model, and keeps the long wait.
+_QUESTION_WAIT_S = 10.0
+
+
 def embed_texts(texts: list[str]) -> list[list[float] | None]:
     """One vector per text, in order, None where the endpoint answered one that
     is not numbers (`_post`). Raises on a refused or unreachable endpoint."""
@@ -334,9 +341,7 @@ def embed_texts(texts: list[str]) -> list[list[float] | None]:
     base = CONFIG.embedding_base_url.rstrip("/")
     if why := models.waiting(base):
         raise RuntimeError(why)
-    # One text is a search's question, and the search waits: our own server answers it in 15 ms (2026-12-13), so past
-    # 10 s it is stuck. An endpoint of the user's may be loading its model, and keeps the long wait.
-    read = 10.0 if len(texts) == 1 and models.is_ours(base) else 120.0
+    read = _QUESTION_WAIT_S if len(texts) == 1 and models.is_ours(base) else 120.0
     headers = {"Authorization": f"Bearer {CONFIG.embedding_api_key}"} if CONFIG.embedding_api_key else {}
     out: list[list[float] | None] = []
     # A server on this machine is asked directly: httpx sends 127.0.0.1 to HTTP_PROXY too, unless NO_PROXY names it
@@ -580,7 +585,7 @@ def _read(path: Path) -> tuple[dict, _Rows] | None:
         rows: _Rows | None = None
         if meta.get("codes") == "int8":
             raw = _map(path.with_suffix(".q8"))
-            if len(raw) == n * (4 + dim):
+            if len(raw) == n * (4 + dim) and meta.get("rows_crc32") in (None, zlib.crc32(raw)):  # None: written before 2026-12-14
                 rows = _Rows(raw[:4 * n].cast("f"), raw[4 * n:].cast("b"), dim)
         else:
             raw = _map(path.with_suffix(".f32"))
@@ -691,12 +696,13 @@ def _save(scales: array, codes: bytearray, docs: dict, rows: int, dim: int) -> N
 
 
 def _write(owner: tuple[str, str], meta: dict, rows: bytes) -> None:
-    """Rows first, then the meta naming them: a search between the two reads
-    the old meta against longer rows, which `load` refuses by length, so it
-    is served lexically and never against rows that are not its own."""
+    """Rows first, then the meta naming them, with their checksum: a process that
+    dies between the two leaves the old map on the new rows, which `load` then
+    refuses. By length alone it took them when a note had changed and their
+    number had not, and gave notes each other's vectors for good."""
     path = _path_of(owner)
     _paths.atomic_write_bytes(path.with_suffix(".q8"), rows)
-    _paths.atomic_write_bytes(path, orjson.dumps({**meta, "pdf_pages": _PDF_PAGES, "codes": "int8"}))
+    _paths.atomic_write_bytes(path, orjson.dumps({**meta, "pdf_pages": _PDF_PAGES, "codes": "int8", "rows_crc32": zlib.crc32(rows)}))
 
 
 def forget(rels: set[str], offsets_of: Callable[[str], list[int]]) -> None:
