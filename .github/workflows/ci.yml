@@ -23,9 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The two versions pyproject claims in its classifiers. A claim no job
-        # checks is how a package promises 3.12 and ships broken on it.
-        python-version: ["3.11", "3.12"]
+        # The two ends of the range pyproject claims, not each version in it. This
+        # package runs inside somebody else's Python, so the range is a promise:
+        # the lowest is where a call or a syntax newer than it fails, the highest
+        # where what the standard library dropped or changed shows first. 3.12 and
+        # 3.13 are claimed and not run: what breaks on one of them alone passes here.
+        python-version: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -106,7 +109,7 @@ jobs:
       # for every later step, which is the one place the three systems differ.
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           activate-environment: true
 
       - name: Build and install the wheel
