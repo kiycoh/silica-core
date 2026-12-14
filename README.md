@@ -45,7 +45,7 @@ uv tool install 'silica-core[mcp,dense]'   # in addition the dense leg: numpy, a
 
 The second line adds the dense leg: `numpy` and a static model2vec model, no
 torch and no GPU. It stays inert until the model is named and the sections
-are embedded — the last stanza of the Quickstart. Take it when the questions
+are embedded, in the last stanza of the Quickstart. Take it when the questions
 are paraphrases that share no words with the text; an exact term or an
 identifier is answered by the lexical leg either way, and only that leg
 reports `terms_absent`.
@@ -192,6 +192,21 @@ properties: a PDF is found through the `.md` converted from it.
 
 ## Benchmarks
 
+Each run had its rule written first. A difference counts as shown when the 95%
+interval of the paired difference stays above zero. The rest is under
+[what did not show](#what-did-not-show), and not shown does not mean equal.
+
+### What it is measured to do
+
+| You have | Measured | Its limit |
+|---|---|---|
+| A coding agent on a repository | With the same embedder, file MRR 0.68 against zvec-grep's 0.54 on 20 SWE-QA questions. Under Claude Code, the same answers for 2 fewer tool calls a question and 27% less spend. | The Claude Code run is one repository, ours, on Claude Haiku 5.5. Better answers were not shown. |
+| A folder of documents that keeps growing | At 100,019 passages the right document is in the first 10 for 0.943 of 400 questions with EmbeddingGemma 2, and for 0.840 by words alone. | That index took 67 minutes on a GPU. Words alone took 63 seconds. |
+| Statutes, asked about in a layperson's words | With both models the right article comes first for 0.287 of 150 questions, against 0.087 by words. Claude Haiku then answers 502 of 570 right, against 489. | Against grep and file reads the answers are not shown to be better. They take 1.3 fewer tool calls. |
+| PDFs with scanned pages | Read since 0.15.0: 75 of 80 answers right. Version 0.14.1 read none of the 24 files and got 14. | Clean scans. It says the folder can be read, not how well. |
+
+### Against other local retrievers
+
 nDCG@10 on BEIR SciFact · NFCorpus, the same documents and queries for every
 arm. BEIR's published BM25 baselines are 0.665 · 0.325. Silica's lexical index
 needs no model; the others serve lexical search from an index that also holds
@@ -225,23 +240,107 @@ On this measured scope, Silica is a compact, local, SOTA-competitive
 retriever: it matches zvec-grep on BEIR and leads the paired SWE-QA
 code-localization replay with the same embedder.
 
+The static model is for code. On documents, at 100,019 passages and with the
+whole question as the query, it ranked below words alone (MRR@20 0.536 against
+0.754), which is why a folder of documents
+[no longer gets it](#what-each-folder-gets).
+
+### Documents, with the models on your GPU
+
+Measured on 2026-12-12 and 2026-12-13 on Italian legal text, with the code that
+became `silica-core models install`. The 400 questions are 200 on rulings of
+Italian administrative courts (ITACaseHold, Apache-2.0) and 200 on passages of
+EU acts (MuPLeR-retrieval, EUPL-1.2). Whole EU acts (MultiEURLEX, CC BY 4.0)
+fill the folder out. Right document in the first 10:
+
+| Passages in the folder | Words alone | With EmbeddingGemma 2 | Difference, 95% interval |
+|---:|---:|---:|---:|
+| 25,001 | 0.895 | **0.970** | +0.075, +0.048 to +0.102 |
+| 100,019 | 0.840 | **0.943** | +0.102, +0.070 to +0.135 |
+| 385,972 | 0.795 | **0.905** | +0.110, +0.077 to +0.145 |
+
+At 100,019 passages, MRR@20 with the whole question as the query:
+
+| Words | Words, reranker | Gemma 2 | Gemma 2, reranker |
+|---:|---:|---:|---:|
+| 0.754 | 0.792 | 0.825 | **0.870** |
+
+The reranker adds +0.045 to Gemma 2 (+0.018 to +0.072), all of it on the EU acts.
+At the median a search took 327 ms by words, 628 with Gemma 2 and 906 with both.
+
+Then the answers. Claude Haiku 5.5 writes its own searches, and an answer is
+right when it cites the expected document in words that are in it.
+
+- **A statute and a case file.** 394 articles of the Italian insolvency code and
+  51 invented documents, 295 questions written by a model, 570 answers a
+  configuration. Grep and file reads 477 right, words alone 489, both models
+  **502**. Both over words: +0.022 a question, +0.001 to +0.043.
+- **100,019 passages.** 400 questions asked twice. Words alone 664 of 800, words
+  with the static model 657, both models **681**. Both over the static model,
+  which the plugin ran then: +0.030, +0.009 to +0.052, all of it on the EU acts.
+
+The index is where the models cost. At 100,019 passages it took 67.5 minutes
+with Gemma 2 on a PyTorch server, against 63 seconds for words, and 173 MiB
+against 84. The llama.cpp server that `models install` sets up embedded 56.5
+texts a second where PyTorch embedded 29.2, and an index of 24,989 sections took
+349 s with it against 835 s, at the same MRR.
+
+### Under a harness
+
 Retrieval matters only if the agent does less work without losing the answer.
 These are separate experiments and are not pooled:
 
 | Workload and arm | Runs | Quality | Search used | Turns | Tool calls | Seconds | Warm cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Repository, search-first contract | 20 | Judge 59.7 | 17/20 | **4.7** | — | **24** | $0.197 |
-| Repository, same plugin without contract | 20 | Judge 50.6 | 0/20 | 6.5 | — | 28 | **$0.180** |
-| Documents, resident Silica tools | 12 tasks | 12/12 correct | 12/12 | **3.9** | **2.9** | — | **$0.20** |
-| Documents, no plugin | 12 tasks | 12/12 correct | — | 5.0 | 4.0 | — | $0.22 |
+| Repository, search-first contract | 20 | Judge 59.7 | 17/20 | **4.7** | | **24** | $0.197 |
+| Repository, same plugin without contract | 20 | Judge 50.6 | 0/20 | 6.5 | | 28 | **$0.180** |
+| Documents, resident Silica tools | 12 tasks | 12/12 correct | 12/12 | **3.9** | **2.9** | | **$0.20** |
+| Documents, no plugin | 12 tasks | 12/12 correct | | 5.0 | 4.0 | | $0.22 |
 
 The repository result is one repetition: turns improve by 1.75 (95% interval
 0.55 to 3.05 fewer), while Judge and cost remain inconclusive. The document
 rows belong to a 144-run study over twelve questions and a 5.5M-token corpus.
 They establish less work on that workload, not a universal agent claim.
 
-Corpora, intervals, per-task exceptions and reproduction commands are in
-[benchmarks](public/benchmarks.md).
+Measured again on 2026-12-12, with Claude Haiku 5.5 and plugin 0.14.1: 40
+questions asked twice on this project's own repository and design records,
+5,577 files. Claude Code alone named every expected decision in 61 of 70 scored
+answers, the plugin arm in 60 (-0.014, -0.099 to +0.071), and neither invented
+one. The plugin arm made 3.95 tool calls a question against 5.99 (-2.04, -2.61
+to -1.46) and spent 0.361 USD against 0.495. The same plugin without its vectors
+scored 58 of 70 at the same cost, so the static model showed no value on that
+corpus.
+
+### What did not show
+
+- **Better answers than grep.** On the statute, both models beat grep and file
+  reads by the rule written first, 502 of 570 against 477. A check made
+  afterwards took it away. Two blind readers judged the other articles cited in
+  failed rows, and 53 of them answer as well as the expected one. With those
+  accepted the difference is +0.009, -0.013 to +0.030.
+- **Better answers under Claude Code.** 35 scored questions cannot see a
+  difference under about 9 points.
+- **The reranker without Gemma 2.** Over words and the static model: +0.030 a
+  question, -0.001 to +0.061. On 445 documents the test cannot tell vectors,
+  reranker and both apart. At 100,019 passages it can.
+- **The models on code.** In replays of an agent's recorded code searches,
+  Gemma 2 found the right function less often and the reranker's gain was not
+  shown, so a code folder keeps the static model. The tasks are on closed code
+  and their rows are not published.
+- **Vectors holding up better as the folder grows.** From 100,019 to 385,972
+  passages words lose 0.045 and vectors 0.038.
+- **A case file whose questions use its words.** On the invented documents every
+  configuration answers about 95 times in 100, and none is told apart.
+- **Four changes to the search.** Twenty shorter hits in place of eight (+0.013,
+  -0.011 to +0.037, for 26% more spend), a statute-like sentence written by the
+  model in place of its query, the chain of titles above each article added to
+  the index, and the model's keyword groups left out. None passed, and the
+  search is as it was.
+
+Every table with its sets, intervals and limits is in
+[benchmarks](public/benchmarks.md), which also says what can be rerun from this
+repository. The December benches are kept outside it and their rows are not
+published. The texts are public and named there.
 
 ## Harnesses
 
