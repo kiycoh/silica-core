@@ -33,7 +33,7 @@ it yet; the refactor is done when it does and the acceptance checks pass.
 | `version` | short content hash of a file at read time. A caller that carries it forward detects change instead of citing different bytes under an old reference |
 | `truncated` | true when a cap cut the reply; the reply says how to fetch the rest |
 | `index` | `{state, docs, built_at, pending}` with `state` one of `cold` (never built), `ready`, `stale` (behind the disk by `pending` documents: changed, new or gone). An empty result under `cold` is not "no match"; a reply under `stale` was served from the index as it was |
-| `error` | only on failure: `{code, hint}` with `code` one of `not_found`, `out_of_root`, `changed`, `index_cold`, `unconverted`, `bad_argument`, `consent_required` |
+| `error` | only on failure: `{code, hint}` with `code` one of `not_found`, `out_of_root`, `changed`, `index_cold`, `unconverted`, `bad_argument`, `consent_required`; a build alone also answers `index_busy` and `unlisted` (section 2) |
 
 ## 1. `silica_files` — inventory and index state
 
@@ -47,7 +47,7 @@ exactly one `status`:
 | `indexed` | text is in the index and matches the file on disk |
 | `changed` | on disk it differs from what the index holds |
 | `excluded` | not read by the index: an ignore rule (a built-in noise folder, or a file or folder `.silicaignore` names), a hidden name, a type the index does not read, or a source already converted to a `.md` beside it (`reason` says which) |
-| `failed` | read or conversion failed; `reason` says why |
+| `failed` | read or conversion failed, or the system refused to list a folder (its path ends in `/`, and only `status="failed"` shows the row; the counts have it) or to say anything of a file; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
 Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?}],
@@ -313,6 +313,18 @@ prop_unknown?, prop_unreadable?}, index}`.
   drop of files never turns one search into a rebuild. `silica-core index`
   catches up; a cold index is always built first, there is nothing else to
   serve.
+- A folder the system will not list (its permissions, a disk that fails, a root
+  that is missing) is not an empty one: the index keeps what it holds of it,
+  vectors included, and reads it again when it can. Until then its documents
+  are no hits and count in `scope.failed`. A build names the folder in
+  `unlisted` (path -> reason), and `--rebuild` answers `error.unlisted` and does
+  nothing when the index holds documents from there. A folder that was deleted
+  leaves the index, as a deleted file does, and so does all of it when
+  `silica-core index` runs on the empty mount point of a disk that is away:
+  that one lists, as an empty folder.
+- One build at a time on a folder. A search never waits for another process's;
+  `silica-core index` does, says so on stderr, and after 3 hours answers
+  `error.index_busy`.
 - No memory lane, no second vault, no synthesis on this path; a reranker
   only when the user names one (below).
 
@@ -633,7 +645,8 @@ folders or files; the three index methods take none.
    README. A change to the ranking re-runs it first.
 8. A search over an index more than `STALE_BUDGET` documents behind answers
    from the index as it is with `index.state = stale` and `pending`; an
-   interrupted build resumes where it stopped; a file `.silicaignore` names
+   interrupted build resumes where it stopped; a folder the system will not
+   list keeps its documents in the index; a file `.silicaignore` names
    is `excluded` with `reason: ignore rule` and never ranks
    (`tests/test_index_freshness.py`). A paraphrase with no lexical match
    lands on the section the vector points at, not on the document's

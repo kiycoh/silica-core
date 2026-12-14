@@ -56,6 +56,16 @@ _STORE_RW = threading.RLock()
 # build keeps the 90% and the next run does the rest (save() is hundreds of
 # ms on a big index, so not per document).
 _FLUSH_S = 5.0
+# And no sooner than this many times what the last save took. A save writes the
+# whole store, so every 5 s alone meant 79 MB each time on an index of 12,046
+# documents, 0.3 to 0.5 s (measured 2026-12-14), and more the bigger the index or
+# the slower its disk. 50 keeps the saves at a fiftieth of the build on any of
+# them, against at most that much work lost to an interruption.
+_FLUSH_SPACING = 50
+# How long a build waits for another process's on the same folder. The longest
+# first build measured is 2 h (131 books on a laptop CPU, 2026-11-08), so past 3
+# the other one hangs, and the lock of a process that hangs is never released.
+_LOCK_WAIT_S = 3 * 3600.0
 _NO_EMBEDDER = ("needs SILICA_EMBEDDING_BASE_URL (an OpenAI-compatible /v1/embeddings endpoint) "
                 "or SILICA_EMBEDDING_MODEL=model2vec/<id> with the [dense] extra")
 # The index this engine owns. The one line silica-internal changes when it
@@ -239,7 +249,9 @@ def _sidecar_of(full: Path, allowed: Callable[[str], bool] | None = None) -> Pat
     beside the file, as in a root without it, so it can neither serve the
     file's text nor change the status or the count of the file."""
     sidecar = full.with_suffix(".md")
-    if sidecar.is_file() and (allowed is None or allowed(sidecar.relative_to(_root()).as_posix())):
+    # Not `sidecar.is_file()`: before Python 3.14 it raises in a folder whose files cannot be asked, and one such PDF
+    # failed every search
+    if os.path.isfile(sidecar) and (allowed is None or allowed(sidecar.relative_to(_root()).as_posix())):
         return sidecar
     return None
 
@@ -683,7 +695,8 @@ def _failures() -> dict[str, str]:
         return {}
 
 
-def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
+def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | None = None,
+                  unlisted: dict[str, str] | None = None):
     """(rel, full path) for every regular file under the root, plus what the walk
     did not enter or list as (rel + "/", None) for a directory and (rel, None)
     for a file: hidden names, NOISE_DIRS, and `.silicaignore`, on files and
@@ -695,11 +708,23 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
     list's entries, which the matcher does not expose, and the walk is the
     cost every search already pays (0.032 s on 3,202 files, 2026-11-04).
     shortcut: reopen at a list of a few files over a root of 100k documents,
-    by pruning the folders no entry can reach."""
+    by pruning the folders no entry can reach.
+
+    `unlisted` is filled with each folder the system would not list and why,
+    "./" for the root: `os.walk` alone passes one over as if it were empty."""
     root = _root()
     root_s = str(root)
     skip = _paths.ignore_path_matcher(root)
-    for dirpath, dirnames, filenames in os.walk(base or root):
+
+    def failed(e: OSError) -> None:
+        rel = os.path.relpath(e.filename, root_s).replace(os.sep, "/") + "/"
+        # Deleted since its parent was listed: gone, as it seems. Not the root, whose disk may be away.
+        if unlisted is None or (isinstance(e, _GONE) and rel != "./"):
+            return
+        if allowed is None or rel == "./" or allowed(rel):
+            unlisted[rel] = e.strerror or str(e)
+
+    for dirpath, dirnames, filenames in os.walk(base or root, onerror=failed):
         here = os.path.join(dirpath, "")
         rel_dir = os.path.relpath(dirpath, root_s).replace(os.sep, "/")
         prefix = "" if rel_dir == "." else rel_dir + "/"
@@ -720,9 +745,9 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
                 yield rel, (None if skip(rel) else here + name)
 
 
-def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None):
+def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None, unlisted: dict[str, str] | None = None):
     """`_walk_strings` with a Path for each file, for a caller that opens it."""
-    for rel, full in _walk_strings(base, allowed):
+    for rel, full in _walk_strings(base, allowed, unlisted):
         yield rel, None if full is None else Path(full)
 
 
@@ -735,26 +760,32 @@ def _notes() -> dict[str, float]:
 
 
 def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None = None,
-               walked: list[properties.Walked] | None = None) -> tuple[dict[str, float], list[str]]:
+               walked: list[properties.Walked] | None = None,
+               unlisted: dict[str, str] | None = None) -> tuple[dict[str, float], list[str]]:
     """`_notes()` and, from the same walk, the documents the index holds no
     text for because nothing extracted it: an office file, an e-book, a
     recording with no `.md` beside it, which `silica_files` calls
     `unconverted`. A search needs both, and a second walk for the count was
     paid on every call (0.032 s on 3,202 files, silica-agent's own walk on
     alex_second_brain, 2026-11-04). `walked` is filled with each document and
-    its stat, for a filter by property."""
+    its stat, for a filter by property, and `unlisted` with each folder or
+    file the system refused and why.
+
+    What the index holds in one of those is in the answer, at the stamp it
+    has: so it is neither read again nor taken for deleted. It was, until
+    2026-12-14: one search under a folder with its permissions off, or a disk
+    that failed, dropped the documents there and their vectors."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS
 
+    unlisted = {} if unlisted is None else unlisted
     out: dict[str, float] = {}
     unextracted: list[str] = []
-    for rel, path in _walk_strings(base, allowed):
+    for rel, path in _walk_strings(base, allowed, unlisted):
         if path is None:
             continue
         suffix = os.path.splitext(path)[1].lower()
         if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(Path(path), allowed) is None):
-            try:
-                st = os.stat(path)
-            except OSError:
+            if (st := _stat(path, rel, unlisted)) is None:
                 continue
             out[rel] = st.st_mtime
             if walked is not None:
@@ -763,16 +794,30 @@ def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None =
                     and not _pdf_text(rel, Path(path))[0]:
                 unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
         elif _is_code(rel):
-            try:
-                st = os.stat(path)
-            except OSError:
+            if (st := _stat(path, rel, unlisted)) is None:
                 continue
             if st.st_size <= CODE_MAX_BYTES:
                 out[rel] = st.st_mtime
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS and suffix != ".pdf" \
                 and _sidecar_of(Path(path), allowed) is None:
             unextracted.append(rel)
+    if unlisted:
+        meta = _load_meta()
+        held = {**{rel: skip["mtime"] for rel, skip in meta.get("no_text", {}).items()}, **meta["stamps"]}
+        out.update((rel, held[rel]) for rel in _refused(held, unlisted)
+                   if rel not in out and (allowed is None or allowed(rel)))
     return dict(sorted(out.items())), unextracted
+
+
+def _refused(docs: dict[str, float], unlisted: dict[str, str]) -> dict[str, str]:
+    """The documents among `docs` the system refused, by themselves or with their folder -> why."""
+    folders = [("" if u == "./" else u, why) for u, why in unlisted.items() if u.endswith("/")]
+    out = {}
+    for rel in docs if unlisted else ():
+        why = unlisted.get(rel) or next((why for folder, why in folders if rel.startswith(folder)), None)
+        if why is not None:
+            out[rel] = why
+    return out
 
 
 def walk(folder: str = "", within: list[str] | None = None):
@@ -807,10 +852,17 @@ def _run_properties(folder: str = "", within: list[str] | None = None) -> dict:
                                if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
 
 
-def _stat(full: str | Path) -> os.stat_result | None:
+# What a path deleted since its folder was listed answers; any other error leaves it there, out of sight.
+_GONE = (FileNotFoundError, NotADirectoryError)
+
+
+def _stat(full: str | Path, rel: str = "", unlisted: dict[str, str] | None = None) -> os.stat_result | None:
+    """None for a file that cannot be asked, which `unlisted` then names with the reason unless it is gone."""
     try:
         return os.stat(full)
-    except OSError:
+    except OSError as e:
+        if unlisted is not None and not isinstance(e, _GONE):
+            unlisted[rel] = e.strerror or str(e)
         return None
 
 
@@ -848,21 +900,24 @@ def unreadable(folder: str = "", within: list[str] | None = None) -> dict:
     base = _root() / scope if scope else None
     if base is not None and (not base.is_dir() or _folder_is_hidden(base, scope, allowed)):
         return _error("not_found", f"{scope} is not a folder under {_root()}")
-    rows = _unread_rows(scope, _inventory(base, allowed)[1], allowed)
+    unlisted: dict[str, str] = {}
+    live, unextracted = _inventory(base, allowed, unlisted=unlisted)
+    rows = _unread_rows(scope, unextracted, _refused(live, unlisted), allowed)
     return {"root": str(_root()), "folder": scope, "files": rows,
             "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("failed", "unconverted")}}
 
 
-def _unread_rows(scope: str, unextracted: list[str],
+def _unread_rows(scope: str, unextracted: list[str], refused: dict[str, str],
                  allowed: Callable[[str], bool] | None = None) -> list[dict]:
     """Failed and unconverted files under `scope`, failed first, then by
-    path: what a search under that folder could not rank. The failures and
+    path: what a search under that folder could not rank. A `refused` one is
+    in the index and its text cannot be shown, so it is no hit. The failures and
     the skipped files are the whole root's records, so an allow-list filters
     them here, before a path or a reason is read out of them."""
     def visible(p: str) -> bool:
         return _paths.in_folder(p, scope) and (allowed is None or allowed(p))
 
-    failed = _failures()
+    failed = {**_failures(), **refused}
     rows = [{"path": p, "status": "failed", "reason": failed[p]}
             for p in sorted(failed) if visible(p)]
     skipped = _load_meta().get("no_text", {})
@@ -910,8 +965,11 @@ def index_state(meta: dict | None = None, live: dict[str, float] | None = None) 
 
 def _flush(store, meta: dict, failed: dict) -> None:
     """Everything the build knows so far, on disk: the store, the stamps with
-    a `built_at` so the next run is incremental, the failures."""
-    store.save()
+    a `built_at` so the next run is incremental, the failures. A store that
+    holds nothing new is not written: it is the whole index again, and its
+    mtime is what tells a reader that the index moved."""
+    if store.is_dirty() or not _paths.index_file(_index_name()).is_file():
+        store.save()
     # The second stamp is this engine's: every note it has stamped has its
     # source read (ADR-0181), and a 0.13.0 build sharing the folder moves
     # `built_at` alone, so a search scans the notes only when the two differ:
@@ -935,7 +993,8 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
                 progress: Callable[[str, int, int], None] | None = None) -> dict:
     """`_build_index` under one lock per index: the stamps, the store and the
     vectors land as one, so a second server building the same folder waits
-    and then finds the work done rather than interleaving with it. With
+    and then finds the work done rather than interleaving with it, or after
+    `_LOCK_WAIT_S` answers `index_busy`. With
     `wait` off a busy lock is not waited for: the reply carries the index
     as it is on disk and `busy`, for a search that must answer now.
     `progress(stage, done, total)` after each document the build works on,
@@ -945,10 +1004,13 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
     # A caller's pin wins (Engine.build_index): CONFIG may already name the next Engine's root here.
     pinned = _paths.pinned_vault()
     with _paths.pinned(pinned if pinned is not None else CONFIG.vault_path or ""), \
-            _paths.index_lock(_paths.index_dir() / "build", blocking=wait) as held:
+            _paths.index_lock(_paths.index_dir() / "build", _LOCK_WAIT_S if wait else 0) as held:
         if not held:
             state = index_state(live=live)
-            return {"docs": state["docs"], "changed": 0, "failed": {}, "index": state, "busy": True}
+            busy = {"docs": state["docs"], "changed": 0, "failed": {}, "index": state, "busy": True}
+            return busy if not wait else _error(
+                "index_busy", f"another process has been building this index for over {_LOCK_WAIT_S / 3600:.0f} hours, and "
+                "nothing was done here: if it hangs, stop it and run this again", **busy)
         return _build_index(rebuild, embed, live, allow_remote, progress)
 
 
@@ -1116,9 +1178,18 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     """Build or refresh the document index. Incremental by mtime; `rebuild`
     re-reads everything and embeds it again. Never raises for one unreadable file: it lands in
     `failed` and in the failures file `silica_files` reports from. Saves
-    every `_FLUSH_S` seconds, so an interrupted build resumes where it
-    stopped. `live` is `_notes()` when the caller already walked."""
+    every `_FLUSH_S` seconds or more (`_FLUSH_SPACING`), so an interrupted build resumes where it
+    stopped. `live` is `_notes()` when the caller already walked; when not,
+    `unlisted` in the reply names what the walk was refused (`_inventory`)."""
     meta = _load_meta()
+    unlisted: dict[str, str] = {}
+    live = _inventory(unlisted=unlisted)[0] if live is None else live
+    if rebuild and (kept := len(_refused(live, unlisted))):
+        # It starts by dropping everything, and these could not be read back.
+        return _error("unlisted", f"{', '.join(sorted(unlisted)[:5])} cannot be read ({next(iter(unlisted.values()))}) and the "
+                      f"index holds {kept} documents from there, which a rebuild would lose: nothing was done. Make them readable, "
+                      "or run `silica-core index` without --rebuild, which keeps them",
+                      docs=len(meta["stamps"]), changed=0, failed={}, index=index_state(meta, live), unlisted=unlisted)
     # Only a rebuild someone asked for reaches the vectors: an index with no words
     # yet, or another tokenizer's, says nothing about the text they were made from.
     embed_again = rebuild
@@ -1141,7 +1212,6 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
         root = _root()
-        live = _notes() if live is None else live
         sources: dict[str, str] = meta.setdefault("sources", {})  # note -> the file it is a part of; absent = itself
         # The stamp each note's source was read at (ADR-0181). Kept per note, not
         # per index: a 0.13.0 process sharing this folder (the plugin does)
@@ -1183,11 +1253,17 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
-        changed, failed = 0, {}
-        last_flush = time.monotonic()
+        changed = 0
+        failed: dict[str, str] = {}
+        last_flush, spacing = time.monotonic(), _FLUSH_S
         todo = [(rel, mt) for rel, mt in live.items()
                 if rebuild or not (stamps.get(rel) == mt or skipped.get(rel, {}).get("mtime") == mt)]
         for done, (rel, mt) in enumerate(todo, 1):
+            # Here and not at the end of the loop, which a code file and a scan never reach
+            if done > 1 and (began := time.monotonic()) - last_flush > spacing:
+                _flush(store, meta, failed)
+                last_flush = time.monotonic()
+                spacing = max(_FLUSH_S, _FLUSH_SPACING * (last_flush - began))
             if progress:
                 progress("index", done - 1, len(todo))
             if rel.lower().endswith(".pdf"):
@@ -1231,9 +1307,6 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 sources[rel] = src
             source_at[rel] = mt
             changed += 1
-            if time.monotonic() - last_flush > _FLUSH_S:
-                _flush(store, meta, failed)
-                last_flush = time.monotonic()
         if progress and todo:
             progress("index", len(todo), len(todo))
         for gone in [p for p in list(stamps) + list(skipped) if p not in live]:
@@ -1255,7 +1328,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         # known without another walk: only the failures are still pending.
         state = {"state": "stale" if failed else "ready", "docs": len(stamps),
                  "built_at": meta["built_at"], "pending": len(failed)}
-        out = {"docs": len(stamps), "changed": changed, "failed": failed, "index": state}
+        out = {"docs": len(stamps), "changed": changed, "failed": failed, "index": state,
+               **({"unlisted": unlisted} if unlisted else {})}
     if embed:
         from silica_core import embeddings
         if not embeddings.enabled():
@@ -1388,7 +1462,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     entries: list[dict] = []
     partly: dict[str, int] = {}  # document -> how many of its pages nobody read; a PDF and its .md are one
     excluded_dirs = 0
-    walked = [(rel, full, None if full is None else _stat(full)) for rel, full in _walk(base, allowed)]
+    unlisted: dict[str, str] = {}
+    walked = [(rel, full, None if full is None else _stat(full, rel, unlisted)) for rel, full in _walk(base, allowed, unlisted)]
     matched = properties.matching(((rel, full, st) for rel, full, st in walked if full is not None and st is not None),
                                   asked) if asked else None
     for rel, full, st in walked:
@@ -1458,6 +1533,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         else:
             row.update(status="excluded", reason=f"not indexed: {suffix or 'no extension'}")
         entries.append(row)
+    if cut is None and matched is None:  # no date and no properties to ask of these
+        entries += [{"path": rel, "status": "failed", "reason": why} for rel, why in unlisted.items()]
     counts = Counter(e["status"] for e in entries)
     # The folders the walk did not enter are a count in every listing and rows
     # only under status=excluded: thirteen hidden folders opened every listing
@@ -1729,7 +1806,8 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, widt
     embeddings.retry_warm_up()
     embeddings.wait_vectors()  # before the lock below, which the warm-up needs to finish
     walked: list[properties.Walked] = []
-    live, unextracted = _inventory(walked=walked if asked else None)
+    unlisted: dict[str, str] = {}
+    live, unextracted = _inventory(walked=walked if asked else None, unlisted=unlisted)
     if allowed is not None:
         # the whole root's `unextracted` would count a document whose sidecar sits outside the list, and
         # its `walked` a note outside it
@@ -1744,7 +1822,7 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, widt
     # before the lock too: the first filter of a process reads every note
     matched = properties.matching((w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
     with _STORE_RW:
-        reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, exclude, within,
+        reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, _refused(live, unlisted), exclude, within,
                         None if matched is None else matched.paths)
     if matched is not None:
         reply["scope"].update(_prop_scope(prop, matched))
@@ -1756,7 +1834,7 @@ def _both(passing: frozenset[str], permitted: Callable[[str], bool]) -> Callable
 
 
 def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: list[str] | None,
-            live: dict[str, float], unextracted: list[str], exclude: list[str] | None,
+            live: dict[str, float], unextracted: list[str], refused: dict[str, str], exclude: list[str] | None,
             within: list[str] | None, passing: frozenset[str] | None) -> dict:
     """`passing`, the notes a filter by property lets through, narrows what
     ranks and what is counted, and decides nothing else. Joined to `allowed` it
@@ -1837,7 +1915,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # `unconverted` counted only the PDFs found empty until 2026-11-04, so a
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
-    unread = [r for r in _unread_rows(scope, unextracted, allowed) if passing is None or r["path"] in passing]
+    unread = [r for r in _unread_rows(scope, unextracted, refused, allowed) if passing is None or r["path"] in passing]
     docs = {_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}
     # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
     partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}

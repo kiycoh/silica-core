@@ -20,10 +20,11 @@ FROM python:3.11-slim
 ENV HOME=/data \
     PYTHONUNBUFFERED=1
 COPY --from=build /wheels /wheels
-# --find-links without --no-index: the local wheel wins for silica-core
-# itself, every dependency still resolves from PyPI. Installing by name (rather
-# than by wheel path) is what lets the extras be named here.
-RUN pip install --no-cache-dir --find-links=/wheels "silica-core[mcp]" \
+# By the wheel's path, not by name: between two tags the local version is a
+# .dev one, which pip passes over for the last release on PyPI, and the image
+# held that release instead of this tree (until 2026-12-14, with CI green).
+# Dependencies still resolve from PyPI.
+RUN pip install --no-cache-dir "$(ls /wheels/*.whl)[mcp]" \
  && rm -rf /wheels \
  && mkdir -p /data /vault
 # Not installed: git, ffmpeg, soffice, whisper-cli, yt-dlp, mineru. Every one is

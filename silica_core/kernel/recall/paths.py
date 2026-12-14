@@ -17,10 +17,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from fnmatch import fnmatch
@@ -366,11 +368,12 @@ def disk_stamp(path: Path) -> tuple[int, int] | None:
 
 
 @contextlib.contextmanager
-def index_lock(path: Path, blocking: bool = True) -> Iterator[bool]:
+def index_lock(path: Path, wait_s: float = math.inf) -> Iterator[bool]:
     """Advisory flock held across one read-merge-write of an index file.
-    Yields whether it holds: always True when blocking, False when another
-    process has it and `blocking` is off, so the caller serves what is on
-    disk instead of waiting through that process's build.
+    Yields whether it holds: always True by default, False when another
+    process still has it after `wait_s` seconds, 0 being one look, so the
+    caller serves what is on disk instead of waiting through that process's
+    build. A wait with an end is logged when it starts.
 
     The lock file is derived from the index path alone (`<dir>/locks/<name>`),
     NOT from `workqueue.path_lease`, whose lock dir comes from the CURRENT
@@ -392,7 +395,19 @@ def index_lock(path: Path, blocking: bool = True) -> Iterator[bool]:
             lock_dir = real.parent / "locks"
             lock_dir.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(lock_dir / (real.name + ".lock")), os.O_CREAT | os.O_RDWR, 0o644)
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            give_up_at, told = time.monotonic() + wait_s, False
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait_s == math.inf else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= give_up_at:
+                        raise
+                    if not told:
+                        logger.warning("another process is writing the index %s: waiting for it, %.0f minutes at most",
+                                       real.parent, wait_s / 60)
+                        told = True
+                    time.sleep(0.1)
         except BlockingIOError:  # LOCK_NB: someone else's, and that is the answer
             if fd is not None:
                 os.close(fd)

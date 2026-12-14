@@ -192,6 +192,7 @@ def test_an_interrupted_first_refresh_saves_the_whole_field(book, tmp_path, monk
     touch(tmp_path / "plain.md", "# Plain\n\nedited once\n")
     touch(tmp_path / "nohash.md", "edited twice\n")
     monkeypatch.setattr(book, "_FLUSH_S", -1.0)  # a save after every document
+    monkeypatch.setattr(book, "_FLUSH_SPACING", 0)
     real, seen = book._read, []
 
     def read_then_die(full):

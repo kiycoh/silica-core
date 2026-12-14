@@ -151,6 +151,17 @@ def test_the_whole_build_waits_for_another_builder(root):
     assert done.wait(10)
 
 
+def test_a_build_says_that_it_waits_and_gives_up_in_the_end(root, monkeypatch, caplog):
+    """A builder that hangs holds the lock for as long as it lives: every build after it waited for ever and said nothing."""
+    root.build_index()
+    monkeypatch.setattr(root, "_LOCK_WAIT_S", 0.3)
+    with root._paths.index_lock(root._paths.index_dir() / "build"):
+        out = root.build_index()
+    assert out["error"]["code"] == "index_busy" and out["busy"] and out["index"]["state"] == "ready"
+    assert [r.levelname for r in caplog.records if "another process" in r.getMessage()] == ["WARNING"]
+    assert "error" not in root.build_index()
+
+
 def test_a_refresh_does_not_wait_for_another_builder(root, tmp_path):
     import threading
     root.build_index()

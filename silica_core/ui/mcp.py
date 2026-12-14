@@ -10,6 +10,8 @@ imported inside run_mcp so the module loads without the [mcp] extra.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -199,11 +201,20 @@ def run_mcp(extended: bool = False, retrieval: str = "lexical") -> int:
     server = make_server(extended, retrieval)
     n = len(exposed_tools(extended))
 
+    def stop(*_: object) -> None:
+        sys.stderr.flush()
+        os._exit(0)
+
     async def _serve() -> None:
+        # Python runs a signal's handler in the main thread, at its next bytecode. A loop waiting on a client that says
+        # nothing has none coming, and a signal that did not interrupt that very wait was seen at the next message:
+        # asyncio's own handler wakes the loop. Windows' loop refuses one, and wakes by itself.
+        with contextlib.suppress(NotImplementedError):
+            asyncio.get_running_loop().add_signal_handler(signal.SIGINT, stop)
         async with stdio_server() as (read, write):
             await server.run(read, write, server.create_initialization_options())
 
     print(f"silica-core mcp: serving {n} tools on stdio, waiting for a client (Ctrl+C to stop)", file=sys.stderr)
-    signal.signal(signal.SIGINT, lambda *_: (sys.stderr.flush(), os._exit(0)))
+    signal.signal(signal.SIGINT, stop)  # until the loop runs
     anyio.run(_serve)
     return 0

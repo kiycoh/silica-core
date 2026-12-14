@@ -23,8 +23,9 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the command ins
 # Answers as llama-server does where this module asks: the card list (b13171's own words, 2026-12-13; on a Mac the name its
 # source gives), /health, which says 200 before the first answer is ready too, /v1/rerank and /v1/embeddings.
 _SERVER = f"""#!{sys.executable}
-import json, os, sys, time
+import json, os, socket, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+socket.getfqdn = str  # as in `machine`
 if "--list-devices" in sys.argv:
     print(os.environ.get("STAND_IN_CARDS") or "Available devices:\\n  Vulkan0: Intel(R) Graphics (RPL-S) (23471 MiB, 18887 MiB free)\\n  Vulkan1: NVIDIA GeForce RTX 4080 Laptop GPU (12282 MiB, 6326 MiB free)\\n  MTL0: Apple M4 (12124 MiB, 12124 MiB free)")
     sys.exit(os.environ.get("STAND_IN_LISTS_NONE"))
@@ -82,6 +83,9 @@ def machine(tmp_path, monkeypatch):
         def log_message(self, *a):
             pass
 
+    # http.server looks up the name of 127.0.0.1 when it binds, for nothing here: 35 s a process on GitHub's Mac, where
+    # each test that starts a server took 36 s or 72 and four gave up waiting (2026-12-14)
+    monkeypatch.setattr(socket, "getfqdn", str)
     host = ThreadingHTTPServer(("127.0.0.1", 0), Host)
     threading.Thread(target=host.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{host.server_address[1]}"
