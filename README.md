@@ -266,7 +266,8 @@ At 100,019 passages, MRR@20 with the whole question as the query:
 | 0.754 | 0.792 | 0.825 | **0.870** |
 
 The reranker adds +0.045 to Gemma 2 (+0.018 to +0.072), all of it on the EU acts.
-At the median a search took 327 ms by words, 628 with Gemma 2 and 906 with both.
+At the median a search took 327 ms by words, 628 with Gemma 2 and 906 with both,
+in the faster of two rounds; the other gave 364, 806 and 1,162 ms.
 
 The answers were measured on the same folders. Claude Haiku 5.5 writes its own
 searches, and an answer is right when it cites the expected document in words
@@ -278,14 +279,15 @@ that are in it.
   models **502**. Both over words is +0.022 a question, +0.001 to +0.043.
 - **100,019 passages.** 400 questions asked twice. Words alone got 664 of 800
   right, words with the static model 657 and both models **681**. Both over the
-  static model, which the plugin ran then, is +0.030, +0.009 to +0.052, all of
+  static model, which the plugin ran then, is +0.030, +0.009 to +0.051, all of
   it on the EU acts.
 
 The models cost most when the index is built. At 100,019 passages it took 67.5 minutes
 with Gemma 2 on a PyTorch server, against 63 seconds for words, and 173 MiB
 against 84. The llama.cpp server that `models install` sets up embedded 56.5
-texts a second where PyTorch embedded 29.2, and an index of 24,989 sections took
-349 s with it against 835 s, at the same MRR.
+texts a second where PyTorch embedded 29.2, on the statute's articles. In a
+separate run an index of 24,989 sections took 349 s with it against 835 s, at
+the same MRR.
 
 ### Under a harness
 

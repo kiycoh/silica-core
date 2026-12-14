@@ -291,7 +291,7 @@ How to read every number below:
   another one.
 - The embedder is EmbeddingGemma 2 and the reranker `bge-reranker-v2-m3`, served
   by PyTorch in these runs. The llama.cpp build that `models install` downloads
-  was then shown to rank the same, below.
+  was then shown to give the same MRR within 0.01, below.
 
 ### Retrieval on the statute
 
@@ -303,8 +303,10 @@ No model in the loop: 150 paraphrases against 394 articles.
 | words and Gemma 2 | 0.180 | 0.593 | 0.261, 0.20 to 0.32 |
 | words, Gemma 2 and the reranker | 0.287 | 0.593 | 0.376, 0.31 to 0.44 |
 
-Vectors over words: +0.113, +0.067 to +0.159. The reranker on top: +0.098,
-+0.046 to +0.154.
+Vectors over words: +0.113, +0.067 to +0.159. Vectors over words with the
+reranker on both: +0.098, +0.046 to +0.154. The reranker on top of the vectors
+takes MRR from 0.261 to 0.376, and the run recorded no interval for that
+difference.
 
 What the agent does to the question matters more than either. On the same
 articles, both models score 0.275 on the question as the person wrote it and
@@ -347,8 +349,8 @@ they favour vectors by construction.
   +0.069, all of it on the strict paraphrases. Right of 600: words 423,
   reranker 445, vectors 449, both 454. The three cannot be told apart on 445
   documents, and a difference up to about 0.03 may be there.
-- **Rank against answers:** without a model in the loop the reranker adds
-  +0.098 of MRR to the vectors. In the answers it adds +0.008, so a better rank
+- **Rank against answers:** without a model in the loop the reranker takes
+  the vectors' MRR from 0.261 to 0.376. In the answers it adds +0.008, so a better rank
   did not become a better answer here.
 - **Questions with no answer:** every configuration says there is none, 20
   times of 20.
@@ -371,7 +373,8 @@ a folder of PDFs would not give it.
 
 The index times with Gemma 2 are on a PyTorch server, on one NVIDIA laptop
 card. At 100,019 passages the index is 173 MiB against 84, and a search takes
-0.75 s against 0.57 at the median.
+0.75 s against 0.57 at the median. That first run is an upper bound, because
+the embedder was serving other work; the rounds below are faster.
 
 That vectors hold up better than words as the folder grows is not shown. From
 100,019 to 385,972 passages words lose 0.045 and vectors 0.038: +0.007, -0.018
@@ -407,7 +410,7 @@ narrow a search to a subfolder. Right of 800:
 | 664 | 657 | 671 | 681 |
 
 - **Gemma 2 and the reranker over the static model:** +0.030 a question, +0.009
-  to +0.052. Shown, all of it on EU acts (+0.050). On rulings +0.010, not shown.
+  to +0.051. Shown, all of it on EU acts (+0.050). On rulings +0.010, not shown.
 - **The static model against words:** -0.009, -0.030 to +0.013. Not shown. Its
   loss in retrieval does not reach the answers when Haiku writes the searches.
 - **Neither model alone:** the reranker over the static model +0.018, -0.001 to
@@ -477,8 +480,10 @@ first hit in 10 and 13 of 900.
 
 Speed of the embedder alone, 394 articles cut at 6,000 characters, batches of
 8: PyTorch 29.2 texts a second, llama.cpp Vulkan 56.5, llama.cpp CUDA 70.5. A
-whole index of 24,989 sections: 349 s on llama.cpp and 835 s on PyTorch, MRR
-0.8718 and 0.8719.
+whole index of 24,989 sections, in a separate run: 349 s on llama.cpp and
+835 s on PyTorch, MRR 0.8718 and 0.8719. The first ten hits were the same in
+294 of 400 questions, against 370 for PyTorch run twice, so the order of the
+hits differs while the MRR does not.
 
 The first search of a session that nobody watches: with the vectors already on
 disk it has them 9 times of 9 with the wait of up to 3 s, and 2 of 9 without.
