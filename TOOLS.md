@@ -33,7 +33,7 @@ it yet; the refactor is done when it does and the acceptance checks pass.
 | `version` | short content hash of a file at read time. A caller that carries it forward detects change instead of citing different bytes under an old reference |
 | `truncated` | true when a cap cut the reply; the reply says how to fetch the rest |
 | `index` | `{state, docs, built_at, pending}` with `state` one of `cold` (never built), `ready`, `stale` (behind the disk by `pending` documents: changed, new or gone). An empty result under `cold` is not "no match"; a reply under `stale` was served from the index as it was |
-| `error` | only on failure: `{code, hint}` with `code` one of `not_found`, `out_of_root`, `changed`, `index_cold`, `unconverted`, `bad_argument`, `consent_required`; a build alone also answers `unlisted` (section 2) |
+| `error` | only on failure: `{code, hint}` with `code` one of `not_found`, `out_of_root`, `changed`, `index_cold`, `unconverted`, `bad_argument`, `consent_required`; a build alone also answers `index_busy` and `unlisted` (section 2) |
 
 ## 1. `silica_files` — inventory and index state
 
@@ -322,6 +322,9 @@ prop_unknown?, prop_unreadable?}, index}`.
   leaves the index, as a deleted file does, and so does all of it when
   `silica-core index` runs on the empty mount point of a disk that is away:
   that one lists, as an empty folder.
+- One build at a time on a folder. A search never waits for another process's;
+  `silica-core index` does, says so on stderr, and after 3 hours answers
+  `error.index_busy`.
 - No memory lane, no second vault, no synthesis on this path; a reranker
   only when the user names one (below).
 

@@ -243,7 +243,9 @@ def warm_up() -> threading.Thread:
     def run() -> None:
         global _failures
         try:
-            core.build_index()
+            if "error" in (words := core.build_index()):  # the other process's build never ended
+                failed(words["error"]["hint"])
+                return
             if not enabled():
                 _MODE["state"] = "off"
                 return

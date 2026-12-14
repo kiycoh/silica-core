@@ -62,6 +62,10 @@ _FLUSH_S = 5.0
 # the slower its disk. 50 keeps the saves at a fiftieth of the build on any of
 # them, against at most that much work lost to an interruption.
 _FLUSH_SPACING = 50
+# How long a build waits for another process's on the same folder. The longest
+# first build measured is 2 h (131 books on a laptop CPU, 2026-11-08), so past 3
+# the other one hangs, and the lock of a process that hangs is never released.
+_LOCK_WAIT_S = 3 * 3600.0
 _NO_EMBEDDER = ("needs SILICA_EMBEDDING_BASE_URL (an OpenAI-compatible /v1/embeddings endpoint) "
                 "or SILICA_EMBEDDING_MODEL=model2vec/<id> with the [dense] extra")
 # The index this engine owns. The one line silica-internal changes when it
@@ -989,7 +993,8 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
                 progress: Callable[[str, int, int], None] | None = None) -> dict:
     """`_build_index` under one lock per index: the stamps, the store and the
     vectors land as one, so a second server building the same folder waits
-    and then finds the work done rather than interleaving with it. With
+    and then finds the work done rather than interleaving with it, or after
+    `_LOCK_WAIT_S` answers `index_busy`. With
     `wait` off a busy lock is not waited for: the reply carries the index
     as it is on disk and `busy`, for a search that must answer now.
     `progress(stage, done, total)` after each document the build works on,
@@ -999,10 +1004,13 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
     # A caller's pin wins (Engine.build_index): CONFIG may already name the next Engine's root here.
     pinned = _paths.pinned_vault()
     with _paths.pinned(pinned if pinned is not None else CONFIG.vault_path or ""), \
-            _paths.index_lock(_paths.index_dir() / "build", blocking=wait) as held:
+            _paths.index_lock(_paths.index_dir() / "build", _LOCK_WAIT_S if wait else 0) as held:
         if not held:
             state = index_state(live=live)
-            return {"docs": state["docs"], "changed": 0, "failed": {}, "index": state, "busy": True}
+            busy = {"docs": state["docs"], "changed": 0, "failed": {}, "index": state, "busy": True}
+            return busy if not wait else _error(
+                "index_busy", f"another process has been building this index for over {_LOCK_WAIT_S / 3600:.0f} hours, and "
+                "nothing was done here: if it hangs, stop it and run this again", **busy)
         return _build_index(rebuild, embed, live, allow_remote, progress)
 
 
