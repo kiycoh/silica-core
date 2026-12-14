@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from silica_core.ui.mcp import CORE_TOOLS, exposed_tools
@@ -122,6 +124,44 @@ def test_one_sigint_stops_the_server():
             proc.kill()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             pipe.close()
+
+
+def test_a_sigint_that_does_not_wake_the_main_thread_stops_the_server_too():
+    # Python runs a signal's handler in the main thread, at its next bytecode.
+    # A server waiting for a client has none coming: a signal that lands just
+    # before the wait, or on another thread, as here, left it up until the next
+    # message (CI on 3.14, 2026-12-14).
+    go, start = os.pipe()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", f"""
+import os, signal, sys, threading
+def on_this_thread():
+    os.read({go}, 1)
+    signal.pthread_kill(threading.get_ident(), signal.SIGINT)
+threading.Thread(target=on_this_thread, daemon=True).start()
+from silica_core.ui.mcp import run_mcp
+sys.exit(run_mcp())"""],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=[go],
+    )
+    try:
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "0"}},
+        }).encode() + b"\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline(), f"no initialize reply, rc={proc.poll()}"
+        time.sleep(0.5)  # the reply is out before the loop is back to waiting
+        os.write(start, b"x")
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
+        os.close(go)
+        os.close(start)
+
 
 
 def test_search_and_read_are_marked_always_loaded_on_the_wire():
