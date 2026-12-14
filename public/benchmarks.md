@@ -268,7 +268,7 @@ arm hunts across files. No separation on correctness with either model.
 
 ## Documents and statutes, December 2026
 
-Measured from 2026-12-12 to 2026-12-14 on Italian legal text. The benches are
+Measured on 2026-12-12 and 2026-12-13 on Italian legal text. The benches are
 kept outside this repository, so nothing in this section can be rerun from it,
 and the rows are not published. The texts are public:
 
@@ -482,8 +482,7 @@ Speed of the embedder alone, 394 articles cut at 6,000 characters, batches of
 8: PyTorch 29.2 texts a second, llama.cpp Vulkan 56.5, llama.cpp CUDA 70.5. A
 whole index of 24,989 sections, in a separate run: 349 s on llama.cpp and
 835 s on PyTorch, MRR 0.8718 and 0.8719. The first ten hits were the same in
-294 of 400 questions, against 370 for PyTorch run twice, so the order of the
-hits differs while the MRR does not.
+294 of 400 questions, so the order of the hits differs while the MRR does not.
 
 The first search of a session that nobody watches: with the vectors already on
 disk it has them 9 times of 9 with the wait of up to 3 s, and 2 of 9 without.
