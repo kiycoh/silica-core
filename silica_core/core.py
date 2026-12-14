@@ -56,6 +56,12 @@ _STORE_RW = threading.RLock()
 # build keeps the 90% and the next run does the rest (save() is hundreds of
 # ms on a big index, so not per document).
 _FLUSH_S = 5.0
+# And no sooner than this many times what the last save took. A save writes the
+# whole store, so every 5 s alone meant 79 MB each time on an index of 12,046
+# documents, 0.3 to 0.5 s (measured 2026-12-14), and more the bigger the index or
+# the slower its disk. 50 keeps the saves at a fiftieth of the build on any of
+# them, against at most that much work lost to an interruption.
+_FLUSH_SPACING = 50
 _NO_EMBEDDER = ("needs SILICA_EMBEDDING_BASE_URL (an OpenAI-compatible /v1/embeddings endpoint) "
                 "or SILICA_EMBEDDING_MODEL=model2vec/<id> with the [dense] extra")
 # The index this engine owns. The one line silica-internal changes when it
@@ -955,8 +961,11 @@ def index_state(meta: dict | None = None, live: dict[str, float] | None = None) 
 
 def _flush(store, meta: dict, failed: dict) -> None:
     """Everything the build knows so far, on disk: the store, the stamps with
-    a `built_at` so the next run is incremental, the failures."""
-    store.save()
+    a `built_at` so the next run is incremental, the failures. A store that
+    holds nothing new is not written: it is the whole index again, and its
+    mtime is what tells a reader that the index moved."""
+    if store.is_dirty() or not _paths.index_file(_index_name()).is_file():
+        store.save()
     # The second stamp is this engine's: every note it has stamped has its
     # source read (ADR-0181), and a 0.13.0 build sharing the folder moves
     # `built_at` alone, so a search scans the notes only when the two differ:
@@ -1161,7 +1170,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     """Build or refresh the document index. Incremental by mtime; `rebuild`
     re-reads everything and embeds it again. Never raises for one unreadable file: it lands in
     `failed` and in the failures file `silica_files` reports from. Saves
-    every `_FLUSH_S` seconds, so an interrupted build resumes where it
+    every `_FLUSH_S` seconds or more (`_FLUSH_SPACING`), so an interrupted build resumes where it
     stopped. `live` is `_notes()` when the caller already walked; when not,
     `unlisted` in the reply names what the walk was refused (`_inventory`)."""
     meta = _load_meta()
@@ -1236,11 +1245,17 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
-        changed, failed = 0, {}
-        last_flush = time.monotonic()
+        changed = 0
+        failed: dict[str, str] = {}
+        last_flush, spacing = time.monotonic(), _FLUSH_S
         todo = [(rel, mt) for rel, mt in live.items()
                 if rebuild or not (stamps.get(rel) == mt or skipped.get(rel, {}).get("mtime") == mt)]
         for done, (rel, mt) in enumerate(todo, 1):
+            # Here and not at the end of the loop, which a code file and a scan never reach
+            if done > 1 and (began := time.monotonic()) - last_flush > spacing:
+                _flush(store, meta, failed)
+                last_flush = time.monotonic()
+                spacing = max(_FLUSH_S, _FLUSH_SPACING * (last_flush - began))
             if progress:
                 progress("index", done - 1, len(todo))
             if rel.lower().endswith(".pdf"):
@@ -1284,9 +1299,6 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 sources[rel] = src
             source_at[rel] = mt
             changed += 1
-            if time.monotonic() - last_flush > _FLUSH_S:
-                _flush(store, meta, failed)
-                last_flush = time.monotonic()
         if progress and todo:
             progress("index", len(todo), len(todo))
         for gone in [p for p in list(stamps) + list(skipped) if p not in live]:

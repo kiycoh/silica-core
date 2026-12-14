@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import types
 
 import orjson
 import pytest
@@ -50,6 +51,7 @@ def test_a_drift_past_the_budget_is_served_stale(root, tmp_path, monkeypatch):
 
 def test_an_interrupted_build_resumes_where_it_stopped(root, tmp_path, monkeypatch):
     monkeypatch.setattr(root, "_FLUSH_S", 0.0)  # flush after every document
+    monkeypatch.setattr(root, "_FLUSH_SPACING", 0)
     real_read = root._read
     seen = []
 
@@ -209,3 +211,60 @@ def test_a_rebuild_is_refused_when_it_could_not_read_again_what_it_drops(root, t
         (tmp_path / "shut").chmod(0o755)
     assert out["error"]["code"] == "unlisted" and "shut/" in out["error"]["hint"]
     assert root.index_state() == {**root.index_state(), "state": "ready", "docs": 4}, "nothing was dropped"
+
+
+# ---------------------------------------------------------------------------
+# what the saves of a build cost
+# ---------------------------------------------------------------------------
+
+def test_the_saves_take_a_small_share_of_a_build_however_big_the_index(root, tmp_path, monkeypatch):
+    """A save writes the whole store. Every 5 s whatever it cost, a save of 2 s was two fifths of the build."""
+    for i in range(400):
+        (tmp_path / f"m{i}.md").write_text(f"# M {i}\n\nbody\n", encoding="utf-8")
+    clock, saving = [0.0], []
+    monkeypatch.setattr(root, "time", types.SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    real_read, real_flush = root._read, root._flush
+
+    def read(full):
+        clock[0] += 1.0
+        return real_read(full)
+
+    def flush(*args):
+        clock[0] += 2.0
+        saving.append(2.0)
+        real_flush(*args)
+
+    monkeypatch.setattr(root, "_read", read)
+    monkeypatch.setattr(root, "_flush", flush)
+    root.build_index()
+    assert len(saving) > 3, "it still saves on its way"
+    assert sum(saving) / clock[0] < 0.04
+
+
+def test_a_build_that_finds_nothing_changed_does_not_write_the_store_again(root, tmp_path):
+    root.build_index()
+    store = tmp_path / ".idx" / f"{root._index_name()}.json"
+    before = store.stat().st_ino, store.stat().st_mtime_ns
+    root.build_index()
+    assert (store.stat().st_ino, store.stat().st_mtime_ns) == before
+
+
+def test_an_interrupted_build_of_code_resumes_where_it_stopped(root, tmp_path, monkeypatch):
+    """The save sat after a `continue` every code file took, so a folder of code saved once, at its end."""
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "index_code", True)
+    for i in range(3):
+        (tmp_path / f"z{i}.py").write_text(f"def zebra_{i}():\n    return {i}\n", encoding="utf-8")
+    monkeypatch.setattr(root, "_FLUSH_S", 0.0)
+    monkeypatch.setattr(root, "_FLUSH_SPACING", 0)
+    real = root._sections_of
+
+    def die_at_the_last(key):
+        if key == "z2.py":
+            raise KeyboardInterrupt
+        return real(key)
+
+    monkeypatch.setattr(root, "_sections_of", die_at_the_last)
+    with pytest.raises(KeyboardInterrupt):
+        root.build_index()
+    assert {"z0.py", "z1.py"} <= set(orjson.loads((tmp_path / ".idx" / "stamps.json").read_bytes())["stamps"])
