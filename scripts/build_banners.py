@@ -5,10 +5,10 @@
 
 The banner is the word on a plate, the one silica-agent's README carries
 (owner, 2026-12-14), with this distribution's name in its label. Until then it
-was the hexagon mark beside SILICA | CORE in Lato Light. The floor is
-transparent: the plate's face is a few percent of ink over its own soft
-shadow, so the embedding page shows through it and the plate stands off that
-page, whatever the page's colour is. A slab drawn in dots alone, with no fill,
+was the hexagon mark beside SILICA | CORE in Lato Light. The floor around the
+plate is transparent: the plate itself is opaque (see `ground`) and throws a
+soft shadow on the embedding page, so it stands off that page, whatever the
+page's colour is. A slab drawn in dots alone, with no fill,
 was pushed first the same day and the owner came back to this one. The word is
 "silica" in Host Grotesk with both i-dots in the signal, sapphire and no longer
 the teal of the old mark, so the two repositories read as one product.
@@ -48,9 +48,16 @@ ASSETS = Path(__file__).parent.parent / "assets"
 # engraving that prints: each theme has one ink, so graphite can only print the
 # slopes that face the light and paper only those that face away. Both read as
 # one stone lit from the top left.
-PAPER = dict(file="banner-light.svg", ink="#0E1A33", sig="#0F52BA", face=(0.03, 0.06), edge=(0.10, 0.16), relief=-1,
+# `ground` is GitHub's default page for the theme, painted under the plate and
+# nowhere else. The plate was translucent until 2026-12-14, when the owner saw
+# the graphite file on a light page: a browser set to dark picks it by
+# prefers-color-scheme whatever the page's own colour is, and a white word on a
+# plate that takes the page's white is a grey slab. On its own ground the plate
+# is pixel for pixel what it was; on the other it is a whole plate of its own
+# theme. Around the plate the banner stays transparent.
+PAPER = dict(file="banner-light.svg", ink="#0E1A33", sig="#0F52BA", face=(0.03, 0.06), edge=(0.10, 0.16), relief=-1, ground="#FFFFFF",
              shadow="0 0 0 0 .05  0 0 0 0 .1  0 0 0 0 .2  0 0 0 .26 0")
-GRAPHITE = dict(file="banner.svg", ink="#F4F5F7", sig="#8DB3FF", face=(0.055, 0.03), edge=(0.30, 0.05), relief=1,
+GRAPHITE = dict(file="banner.svg", ink="#F4F5F7", sig="#8DB3FF", face=(0.055, 0.03), edge=(0.30, 0.05), relief=1, ground="#0D1117",
                 shadow="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0")
 
 # Host Grotesk 1.003 (SIL OFL 1.1), outlined at 100 units with fontTools, no
@@ -167,8 +174,8 @@ def cells_path(lit: list[list[bool]]) -> str:
 
 
 def plate(t: dict) -> str:
-    """The shadow, the face over it and the rim. The shadow is not cut out
-    under the face. The draft did cut it with a mask, but the preview the owner
+    """The ground, the shadow, the face over them and the rim. The shadow is
+    not cut out under the face. The draft did cut it with a mask, but the preview the owner
     picked from (their screenshot, 2026-12-14) shows the shadow through the
     face, grey-blue on a white page, and that is the plate they chose."""
     w, h = PLATE_X1 - PLATE_X0, PLATE_Y1 - PLATE_Y0
@@ -181,7 +188,7 @@ def plate(t: dict) -> str:
     return (f'<defs>{fade("face", *t["face"])}{fade("edge", *t["edge"])}'
             f'<filter id="shadow" x="-5%" y="-10%" width="110%" height="140%"><feGaussianBlur in="SourceAlpha" '
             f'stdDeviation="9"/><feOffset dy="10"/><feColorMatrix values="{t["shadow"]}"/></filter></defs>'
-            f'<rect {box} filter="url(#shadow)"/><rect {box} fill="url(#face)"/>'
+            f'<rect {box} fill="{t["ground"]}"/><rect {box} filter="url(#shadow)"/><rect {box} fill="url(#face)"/>'
             f'<rect x="{PLATE_X0 + .5}" y="{PLATE_Y0 + .5}" width="{w - 1}" height="{h - 1}" rx="{PLATE_RADIUS - .5}" '
             f'fill="none" stroke="url(#edge)"/>')
 
