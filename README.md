@@ -26,7 +26,7 @@ JSON. A hit is a path, a section, a line, a window of text and the numbers
 to judge it by. The harness owns the loop.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/kiycoh/silica-core/main/assets/quickstart.gif" alt="the quickstart recorded end to end: uv tool install, silica-core init reporting nine indexed documents, silica-core setup claude registering the MCP server, then Claude Code answering a question about the LSM compaction design space by calling silica-core and citing the PDF with its page and its line" width="900" />
+  <img src="https://raw.githubusercontent.com/kiycoh/silica-core/main/assets/overview.gif" alt="silica-core in 58 seconds: an agent that makes 2.9 tool calls a task where it made 4.0, the three commands that install it, a search reply with its file, page, line and coverage, a reply that says two of the words are nowhere in the folder, Claude Code answering with the PDF, page and line it read, and four measured use cases each with its limit" width="900">
 </p>
 
 Three commands, then a question asked the way you would ask any other. The
