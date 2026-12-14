@@ -262,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
         declared = declare_write_dir(root)
         mark_root(root)  # a root from here on: the MCP server serves only those
         built = core.build_index(rebuild=True)
+        if "error" in built:
+            return _emit(built)
         return _emit({"root": str(root), "silicaignore": str(ignore) if ignore else None,
                       "write_dir": declared, "index": built["index"], "docs": built["docs"],
                       "next": "silica-core setup <client> registers the MCP server; silica-core setup --list names every harness"})
