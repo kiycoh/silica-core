@@ -347,10 +347,11 @@ they favour vectors by construction.
   +0.069, all of it on the strict paraphrases. Right of 600: words 423,
   reranker 445, vectors 449, both 454. The three cannot be told apart on 445
   documents, and a difference up to about 0.03 may be there.
-- **A higher rank is not an answer more.** Without a model in the loop the
-  reranker adds +0.098 of MRR to the vectors. In the answers it adds +0.008.
-- **Nobody invents:** on the 20 questions with no answer, every configuration
-  says so 20 times.
+- **Rank against answers:** without a model in the loop the reranker adds
+  +0.098 of MRR to the vectors. In the answers it adds +0.008, so a better rank
+  did not become a better answer here.
+- **Questions with no answer:** every configuration says there is none, 20
+  times of 20.
 
 Limits. The first stage was thrown away for a defect of the scorer and the run
 restarted from zero. Of 22 paraphrases read by hand, 4 had an expected article

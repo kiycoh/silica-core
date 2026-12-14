@@ -203,7 +203,7 @@ interval of the paired difference stays above zero. The rest is under
 | A coding agent on a repository | With the same embedder, file MRR 0.68 against zvec-grep's 0.54 on 20 SWE-QA questions. Under Claude Code, the same answers for 2 fewer tool calls a question and 27% less spend. | The Claude Code run is one repository, ours, on Claude Haiku 5.5. Better answers were not shown. |
 | A folder of documents that keeps growing | At 100,019 passages the right document is in the first 10 for 0.943 of 400 questions with EmbeddingGemma 2, and for 0.840 by words alone. | That index took 67 minutes on a GPU. Words alone took 63 seconds. |
 | Statutes, asked about in a layperson's words | With both models the right article comes first for 0.287 of 150 questions, against 0.087 by words. Claude Haiku then answers 502 of 570 right, against 489. | Against grep and file reads the answers are not shown to be better. They take 1.3 fewer tool calls. |
-| PDFs with scanned pages | Read since 0.15.0: 75 of 80 answers right. Version 0.14.1 read none of the 24 files and got 14. | Clean scans. It says the folder can be read, not how well. |
+| PDFs with scanned pages | Read since 0.15.0: 75 of 80 answers right. Version 0.14.1 read none of the 24 files and got 14. | The scans were clean. The test shows the folder can be read and does not grade the reading. |
 
 ### Against other local retrievers
 
@@ -240,8 +240,8 @@ On this measured scope, Silica is a compact, local, SOTA-competitive
 retriever: it matches zvec-grep on BEIR and leads the paired SWE-QA
 code-localization replay with the same embedder.
 
-The static model is for code. On documents, at 100,019 passages and with the
-whole question as the query, it ranked below words alone (MRR@20 0.536 against
+The static model is kept for code. On documents, at 100,019 passages and with
+the whole question as the query, it ranked below words alone (MRR@20 0.536 against
 0.754), which is why a folder of documents
 [no longer gets it](#what-each-folder-gets).
 
@@ -268,18 +268,20 @@ At 100,019 passages, MRR@20 with the whole question as the query:
 The reranker adds +0.045 to Gemma 2 (+0.018 to +0.072), all of it on the EU acts.
 At the median a search took 327 ms by words, 628 with Gemma 2 and 906 with both.
 
-Then the answers. Claude Haiku 5.5 writes its own searches, and an answer is
-right when it cites the expected document in words that are in it.
+The answers were measured on the same folders. Claude Haiku 5.5 writes its own
+searches, and an answer is right when it cites the expected document in words
+that are in it.
 
 - **A statute and a case file.** 394 articles of the Italian insolvency code and
   51 invented documents, 295 questions written by a model, 570 answers a
-  configuration. Grep and file reads 477 right, words alone 489, both models
-  **502**. Both over words: +0.022 a question, +0.001 to +0.043.
-- **100,019 passages.** 400 questions asked twice. Words alone 664 of 800, words
-  with the static model 657, both models **681**. Both over the static model,
-  which the plugin ran then: +0.030, +0.009 to +0.052, all of it on the EU acts.
+  configuration. Grep and file reads got 477 right, words alone 489 and both
+  models **502**. Both over words is +0.022 a question, +0.001 to +0.043.
+- **100,019 passages.** 400 questions asked twice. Words alone got 664 of 800
+  right, words with the static model 657 and both models **681**. Both over the
+  static model, which the plugin ran then, is +0.030, +0.009 to +0.052, all of
+  it on the EU acts.
 
-The index is where the models cost. At 100,019 passages it took 67.5 minutes
+The models cost most when the index is built. At 100,019 passages it took 67.5 minutes
 with Gemma 2 on a PyTorch server, against 63 seconds for words, and 173 MiB
 against 84. The llama.cpp server that `models install` sets up embedded 56.5
 texts a second where PyTorch embedded 29.2, and an index of 24,989 sections took
@@ -315,7 +317,7 @@ corpus.
 
 - **Better answers than grep.** On the statute, both models beat grep and file
   reads by the rule written first, 502 of 570 against 477. A check made
-  afterwards took it away. Two blind readers judged the other articles cited in
+  afterwards did not hold that up. Two blind readers judged the other articles cited in
   failed rows, and 53 of them answer as well as the expected one. With those
   accepted the difference is +0.009, -0.013 to +0.030.
 - **Better answers under Claude Code.** 35 scored questions cannot see a
