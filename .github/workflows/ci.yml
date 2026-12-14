@@ -97,6 +97,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # GitHub's own limit is 6 hours. The three systems finish in under 3 minutes
+    # when nothing stands still; the Mac's first run of the installer step did
+    # for 20 (2026-12-14) and was cancelled by hand.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash   # one script for three shells; the Windows runner ships Git Bash
@@ -141,7 +145,11 @@ jobs:
           SILICA_TEST_REAL_RUNTIME: "1"
         run: |
           uv pip install "$(ls dist/*.whl)[mcp,dense,dev]"
-          python -m pytest -q -rA tests/test_models_install.py
+          # The file takes 57 s on Linux. With -q a run that stands still logs
+          # nothing, which is all the first Mac run left (2026-12-14): so one
+          # line a test, the stack of any test still running after 2 minutes,
+          # and the slowest fifteen at the end.
+          python -X faulthandler -m pytest -v -rA --durations=15 -o faulthandler_timeout=120 tests/test_models_install.py
 
       # Raw JSON-RPC over a pipe, the same way tests/test_mcp_surface.py drives
       # the server: no client library, and exactly what every harness does.
