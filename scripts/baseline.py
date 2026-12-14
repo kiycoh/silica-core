@@ -63,9 +63,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-PAPERS = Path(os.environ.get(
-    "SILICA_BENCH_CORPUS",
-    "/home/kiycoh/Documents/dev/silica-internal/docs/research/papers/md"))
+# No default: the document corpus is not shipped here, so main() refuses a
+# document task until the caller names one, instead of running in a wrong folder.
+PAPERS = Path(os.environ.get("SILICA_BENCH_CORPUS", ""))
 PLUGIN_KEY = "silica-core@silica-core"
 SILICA_TOOLS = [f"mcp__plugin_silica-core_silica-core__silica_{t}"
                 for t in ("files", "search", "read", "code_pack")]
@@ -513,6 +513,10 @@ def main() -> int:
                     done.add((r["task"], r["arm"], r["rep"]))
     pool_tasks = {"base": TASKS, "hard": HARD_TASKS, "swe": SWE_TASKS}[a.set]
     wanted = [t for t in pool_tasks if not a.tasks or t["id"] in a.tasks.split(",")]
+    if not os.environ.get("SILICA_BENCH_CORPUS") and any(t["cwd"] == PAPERS for t in wanted):
+        ids = ",".join(t["id"] for t in wanted if t["cwd"] != PAPERS)
+        raise SystemExit("the document tasks need SILICA_BENCH_CORPUS=/path/to/a/folder/of/markdown"
+                         + (f"; without one, run --tasks {ids}" if ids else ""))
     grid = [(t, arm, rep) for t in wanted for rep in range(1, a.reps + 1)
             for arm in a.arms.split(",") if (t["id"], arm, rep) not in done]
     print(f"{len(grid)} runs -> {runs}  (model {a.model}, jobs {a.jobs})", flush=True)
