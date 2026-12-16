@@ -253,11 +253,16 @@ prop_unknown?, prop_unreadable?}, index}`.
   search ranked, so one outside `within`, `folder` or `prop` is never named,
   and no rebuild is needed. A copy takes no place of its file's `per_doc`,
   and a document whose ranked sections are all copies is not counted
-  `unseen`. With `exclude`, a section holding the text of a section of an
-  excluded file that ranked in this call is no hit either: what was read is
+  `unseen`. A section that `per_doc` leaves out is left out in its copies
+  too, named nowhere, so a file with its `per_doc` hits does not come back
+  from its twin with one more; a document whose ranked sections are all
+  copies or such sections is not counted `unseen` either. With `exclude`, a
+  section holding the text of a section of an excluded file that ranked in
+  this call is no hit either: what was read is
   not served again from another file. A reply with no copy has no new key.
-  On a folder of 675 PDFs (2026-12-17), 9 to 10% of the hits of 120
-  searches repeated an earlier hit's text, nearly all from another file.
+  On a folder of 675 PDFs (2026-12-17), 7% of the hits of 120 searches
+  repeated an earlier hit's text (45 of 599 at `k` 5, 69 of 956 at `k` 8),
+  nearly all from another file.
   The reranker still reads copies among its first passages: folding them
   before it would cost a comparison of every ranked section.
 
