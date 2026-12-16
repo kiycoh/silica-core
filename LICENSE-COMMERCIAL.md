@@ -84,7 +84,7 @@ gives you.
 
 ## How to ask for one
 
-Write to **alessandrocarosia@proton.me** and say what you are building, how
+Write to **kiycoh@proton.me** and say what you are building, how
 silica-core fits into it and at what scale. You will receive a quote and an
 agreement written for your case.
 
