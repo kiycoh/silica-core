@@ -224,8 +224,9 @@ def write_two_books(folder, with_source: bool, marks: bool = True) -> None:
         (folder / name).mkdir()
     src = (lambda name: name) if with_source else (lambda name: None)
     for i in range(20):
-        body = {100 + 2 * i: "The council meetings, council meetings. " * 3,
-                101 + 2 * i: "Again the council meetings and council meetings."}
+        # each page its own text: pages repeated word for word would be one hit (`same_text`)
+        body = {100 + 2 * i: f"The council meetings, council meetings {i}. " * 3,
+                101 + 2 * i: f"Again the council meetings and council meetings, {i}."}
         (folder / "a" / f"a-{i:02d}.md").write_text(part(src("a.pdf"), body, f"Chapter {i}", marks), encoding="utf-8")
     (folder / "b" / "b-1.md").write_text(part(src("b.pdf"), {
         40: FILLER, 41: "The council holds its meetings on the first Tuesday.", 42: FILLER}, "One", marks),
