@@ -2085,6 +2085,9 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     conversions: dict[str, tuple[str | None, str | None]] = {}
     read_away = _texts_by_length(left, set(lengths.values()))
     taken: dict[int, dict[bytes, int]] = {}  # length in words -> fingerprint -> the index of the hit it is in
+    # Else a file with its `per_doc` hits came back from its twin with a third
+    # (40 of 112 freed places on 120 searches, 2026-12-17)
+    held_back: dict[int, set[bytes]] = {}
     copies: dict[int, list[dict]] = {}
     copied: set[str] = set()  # the paths a copy came from, and below those with a section that is none
     not_copies: set[str] = set()
@@ -2092,18 +2095,21 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
         path, off = key
         score, part, matched, title = scored[key]
         # Code is left as it is: one function in two files is two places to change
-        if not _is_code(path) and ((dl := lengths[key]) in taken or dl in read_away):
+        if not _is_code(path) and ((dl := lengths[key]) in taken or dl in read_away or dl in held_back):
             fingerprint = _fingerprint(part)
-            if fingerprint in read_away.get(dl, ()) or fingerprint in taken.get(dl, {}):
+            if (fingerprint in read_away.get(dl, ()) or fingerprint in taken.get(dl, {})
+                    or fingerprint in held_back.get(dl, ())):
                 copied.add(path)
                 if fingerprint in taken.get(dl, {}):
                     copies.setdefault(taken[dl][fingerprint], []).append({"path": path, "section": title})
                 continue
-        if len(hits) == k:  # past `k` only copies are looked for, to be named
-            not_copies.add(path)
-            continue
         doc = sources.get(path, path)  # two parts of one book are two sections of one document
         if seen.get(doc, 0) >= per_doc:
+            not_copies.add(path)
+            if not _is_code(path):
+                held_back.setdefault(lengths[key], set()).add(_fingerprint(part))
+            continue
+        if len(hits) == k:  # past `k` only copies are looked for, to be named
             not_copies.add(path)
             continue
         seen[doc] = seen.get(doc, 0) + 1
@@ -2136,7 +2142,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
         if not _is_code(path):
             taken.setdefault(lengths[key], {}).setdefault(_fingerprint(part), len(hits))
         hits.append(hit)
-        if len(hits) == k and not taken and not read_away:
+        if len(hits) == k and not taken and not read_away and not held_back:
             break
     for i, named in copies.items():
         hits[i]["same_text"] = named[:_SAME_TEXT_NAMED]

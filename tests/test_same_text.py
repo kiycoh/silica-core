@@ -116,3 +116,19 @@ def test_a_copy_outside_within_is_never_named_and_the_reply_is_a_root_without_it
     alone = two_roots.search_alone("heap sort root sifts")
     strip = lambda r: {k: v for k, v in r.items() if k not in ("root", "index", "scope")}  # noqa: E731
     assert strip(scoped) == strip(alone) and "same_text" not in scoped["hits"][0]
+
+
+def test_a_section_per_doc_leaves_out_is_left_out_in_its_copies(root, write):
+    # three pages each, so per_doc 2 leaves one out of each file
+    book = "".join(f"# Heap sort {n}\n\nHeap sort step {n} swaps the root with leaf {n} and sifts it down.\n\n"
+                   for n in ("one", "two", "three"))
+    write("new/heap.md", book)
+    write("old/heap.md", book)
+    write("other/heap.md", OTHER)
+    r = root._run_search("heap sort root sifts", k=3, per_doc=2)
+    assert len(r["hits"]) == 3
+    first, second, third = r["hits"]
+    assert first["path"] == second["path"] and third["path"] == "other/heap.md"
+    named = [c["section"] for h in r["hits"] for c in h.get("same_text", [])]
+    assert sorted(named) == sorted([first["section"], second["section"]])  # the one left out is named nowhere
+    assert r["unseen"] == 0
