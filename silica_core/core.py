@@ -1776,8 +1776,9 @@ def silica_search(
     nowhere in the corpus, `terms_near` the corpus's closest spellings of
     them. `unseen` counts ranked documents not shown that match the query
     as well as the weakest shown; pass what you read as `exclude` for the
-    next. No boolean "no answer" exists: read coverage and
-    matched_terms and decide to stop or rephrase. A hit the dense leg alone
+    next. `same_text` names other places holding a hit's exact text. No
+    boolean "no answer" exists: read coverage and matched_terms and decide
+    to stop or rephrase. A hit the dense leg alone
     found carries `dense` and coverage 0. In a source tree a hit's `section`
     is the symbol, `span` its lines, and `silica_read(path,
     section=<symbol>)` serves its body."""
@@ -1998,6 +1999,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # source named by its own path leaves whole, with every note of it, the
     # file itself too when it is indexed beside its parts.
     gone: set[str] = set()
+    left: list[str] = []  # the notes and units that left, whose texts a hit may not repeat
     if exclude:
         drop = set()
         for x in exclude:
@@ -2007,6 +2009,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
                 continue  # outside the root ranks nothing anyway
         for s, ms in members.items():
             kept = {} if s in drop else {p: None for p in ms if _split_key(p)[0] not in drop}
+            left += [p for p in ms if p not in kept]
             gone |= {_split_key(p)[0] for p in ms if p not in kept}  # what left, not what was named
             members[s] = kept
         ranked_sources = [s for s in ranked_sources if members[s]]
@@ -2048,6 +2051,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # every section of the pool that some leg can rank: a lexical match in any
     # group, or (hybrid) a vector; `scored` keeps what the reply shows
     scored: dict[tuple[str, int], tuple[float, str, set, str]] = {}
+    lengths: dict[tuple[str, int], int] = {}
     per_group: list[list[tuple[float, tuple[str, int]]]] = [[] for _g in groups]
     for path, off, part, tf, dl, title in secs:
         matched = {t for t in known if tf.get(t)}
@@ -2055,6 +2059,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
         if not matched and key not in cosines:
             continue
         scored[key] = (bm25(tf, dl, matched), part, matched, title)
+        lengths[key] = dl
         for gi, tg in enumerate(group_terms):
             mg = {t for t in tg if t in matched}
             if mg:
@@ -2078,11 +2083,34 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     seen: dict[str, int] = {}
     versions: dict[str, str] = {}  # the hash silica_read checks, from the text already in hand
     conversions: dict[str, tuple[str | None, str | None]] = {}
+    read_away = _texts_by_length(left, set(lengths.values()))
+    taken: dict[int, dict[bytes, int]] = {}  # length in words -> fingerprint -> the index of the hit it is in
+    # Else a file with its `per_doc` hits came back from its twin with a third
+    # (40 of 112 freed places on 120 searches, 2026-12-17)
+    held_back: dict[int, set[bytes]] = {}
+    copies: dict[int, list[dict]] = {}
+    copied: set[str] = set()  # the paths a copy came from, and below those with a section that is none
+    not_copies: set[str] = set()
     for key in order:
         path, off = key
         score, part, matched, title = scored[key]
+        # Code is left as it is: one function in two files is two places to change
+        if not _is_code(path) and ((dl := lengths[key]) in taken or dl in read_away or dl in held_back):
+            fingerprint = _fingerprint(part)
+            if (fingerprint in read_away.get(dl, ()) or fingerprint in taken.get(dl, {})
+                    or fingerprint in held_back.get(dl, ())):
+                copied.add(path)
+                if fingerprint in taken.get(dl, {}):
+                    copies.setdefault(taken[dl][fingerprint], []).append({"path": path, "section": title})
+                continue
         doc = sources.get(path, path)  # two parts of one book are two sections of one document
         if seen.get(doc, 0) >= per_doc:
+            not_copies.add(path)
+            if not _is_code(path):
+                held_back.setdefault(lengths[key], set()).add(_fingerprint(part))
+            continue
+        if len(hits) == k:  # past `k` only copies are looked for, to be named
+            not_copies.add(path)
             continue
         seen[doc] = seen.get(doc, 0) + 1
         o, window = best_window_spans(part, text_all, width, 1, weights, snap=True)[0]
@@ -2111,9 +2139,15 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             src, src_state = conversions[path]
             if src_state:
                 hit.update(source=src, source_state=src_state)
+        if not _is_code(path):
+            taken.setdefault(lengths[key], {}).setdefault(_fingerprint(part), len(hits))
         hits.append(hit)
-        if len(hits) == k:
+        if len(hits) == k and not taken and not read_away and not held_back:
             break
+    for i, named in copies.items():
+        hits[i]["same_text"] = named[:_SAME_TEXT_NAMED]
+        if len(named) > _SAME_TEXT_NAMED:  # a section every note has from one template would fill the reply
+            hits[i]["same_text_count"] = len(named)
     return {"root": str(_root()), "query": query, **({"queries": groups[1:]} if len(groups) > 1 else {}),
             "hits": hits,
             # the first k of the ranking plus any document a hit came from lower
@@ -2129,7 +2163,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             # `exclude` can still page through, parts of a shown book included
             "candidates": sum(len(ms) for ms in members.values()),
             **_unseen([(p, *lex.get(p, (0.0, set()))) for ms in members.values() for p in ms if p not in unshowable],
-                      hits, known, mass),
+                      hits, known, mass, copied - not_copies),
             **({"excluded": len(gone)} if exclude else {}),
             "terms_absent": absent,
             **({"terms_near": near} if (near := _terms_near(store, absent)) else {}),
@@ -2139,6 +2173,33 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             **({"rerank": rerank_leg} if rerank_leg else {}),
             # the counts (notes, pending, stale paths) are the whole root's
             "index": {"state": state["state"]} if scoped else state}
+
+
+_SAME_TEXT_NAMED = 5
+
+
+def _fingerprint(part: str) -> bytes:
+    """A section's text with the white space taken out, hashed: the same page
+    saved twice differs in its line breaks, and a sign that differs is kept."""
+    return hashlib.blake2b("".join(part.split()).encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _texts_by_length(left: list[str], lengths: set[int]) -> dict[int, set[bytes]]:
+    """The fingerprints of the sections of what `exclude` took out of this
+    ranking, by length in words, for the lengths a hit may have alone: what
+    was read is not served again from another file."""
+    by_length: dict[int, set[bytes]] = {}
+    for path in left:
+        if _is_code(_split_key(path)[0]):
+            continue
+        try:
+            _text, parts = _sections_of(path)
+        except OSError:
+            continue
+        for _off, part, _tf, dl, _title in parts:
+            if dl in lengths:
+                by_length.setdefault(dl, set()).add(_fingerprint(part))
+    return by_length
 
 
 def _reranked(query: str, order: list[tuple[str, int]], pool: int,
@@ -2213,7 +2274,8 @@ def _terms_near(store, absent: list[str]) -> dict[str, list[str]]:
     return out
 
 
-def _unseen(docs: list, hits: list[dict], known: dict[str, float], mass: float) -> dict:
+def _unseen(docs: list, hits: list[dict], known: dict[str, float], mass: float,
+            only_copies: set[str] | frozenset[str] = frozenset()) -> dict:
     """`unseen`: the ranked documents no hit came from whose own coverage is
     at least that of the weakest document a lexical hit came from. A count
     of the whole ranking would always be large (BM25 ranks every document
@@ -2236,7 +2298,8 @@ def _unseen(docs: list, hits: list[dict], known: dict[str, float], mass: float) 
     bar = min((cov[r] for r in shown if cov.get(r, 0.0) > 0), default=None)
     if bar is None:
         return {}
-    return {"unseen": sum(1 for r, c in cov.items() if r not in shown and c >= bar)}
+    # a document whose ranked sections all repeat a hit's or an excluded file's text holds nothing left to read
+    return {"unseen": sum(1 for r, c in cov.items() if r not in shown and r not in only_copies and c >= bar)}
 
 
 # ---------------------------------------------------------------------------

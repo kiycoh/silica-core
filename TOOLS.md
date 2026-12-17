@@ -179,7 +179,8 @@ since no `exclude` could bring it into the hits. Told from the note's own
 frontmatter, so an index built before needs no rebuild. A `document: true`
 note that names no source holds its own text and stays a hit.
 
-Reply: `{query, hits: [{path, section, line, version, score, matched_terms, coverage, window, source?, source_state?}],
+Reply: `{query, hits: [{path, section, line, version, score, matched_terms, coverage, window, source?, source_state?,
+same_text?: [{path, section}], same_text_count?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
 prop_unknown?, prop_unreadable?}, index}`.
@@ -239,6 +240,31 @@ prop_unknown?, prop_unreadable?}, index}`.
   note's original takes the note out. A `documents` row of several parts
   carries `parts` and the source's own path when that is a file under the
   root, else its best-ranked note's.
+
+- A text is said once. A section holding the same text as a hit already
+  taken, white space aside, is not shown: the hit that stays, the better
+  ranked, names it in `same_text` (`path`, `section`), and its place goes to
+  the next hit. Five copies are named at most; when there are more,
+  `same_text_count` says how many. The same text only, not the same words:
+  `P(X > 2)` and `P(X < 2)` are two hits, and so are two pages that differ by
+  one line. silica-core does not guess which copy is current: it names them,
+  and the reader decides. Code is left as it is, since one function in two
+  files is two places to change. A copy is looked for among the sections the
+  search ranked, so one outside `within`, `folder` or `prop` is never named,
+  and no rebuild is needed. A copy takes no place of its file's `per_doc`,
+  and a document whose ranked sections are all copies is not counted
+  `unseen`. A section that `per_doc` leaves out is left out in its copies
+  too, named nowhere, so a file with its `per_doc` hits does not come back
+  from its twin with one more; a document whose ranked sections are all
+  copies or such sections is not counted `unseen` either. With `exclude`, a
+  section holding the text of a section of an excluded file that ranked in
+  this call is no hit either: what was read is
+  not served again from another file. A reply with no copy has no new key.
+  On a folder of 675 PDFs (2026-12-17), 7% of the hits of 120 searches
+  repeated an earlier hit's text (45 of 599 at `k` 5, 69 of 956 at `k` 8),
+  nearly all from another file.
+  The reranker still reads copies among its first passages: folding them
+  before it would cost a comparison of every ranked section.
 
 - A hit on a `.md` a conversion wrote carries `source` (the original) and
   `source_state` (`current`, `stale`, `unverifiable`, as in `silica_files`),
