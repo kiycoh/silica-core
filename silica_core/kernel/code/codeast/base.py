@@ -96,10 +96,18 @@ def language_for(path: str | Path) -> str | None:
     return EXTENSION_MAP.get(Path(path).suffix.lower())
 
 
-# What the code lane reads beside the languages above, in 80-line windows:
-# source no parser here applies to, and the config and data files that only mean
-# something beside code.
-_WINDOWED_SOURCE = frozenset({".rs", ".go", ".rb", ".php", ".kt", ".swift", ".scala", ".sh", ".sql"})
+# Source whose definitions are named and located (codeast.definitions) with no
+# walker of its own: units and outlines, no imports and no calls, so no graph.
+DEFINITION_LANGUAGES: dict[str, str] = {
+    ".go": "go", ".rs": "rust", ".rb": "ruby", ".php": "php", ".kt": "kotlin", ".kts": "kotlin",
+    ".swift": "swift", ".scala": "scala", ".sh": "bash", ".bash": "bash", ".lua": "lua", ".cs": "csharp",
+    ".ex": "elixir", ".exs": "elixir", ".hs": "haskell", ".zig": "zig",
+}
+# What the code lane reads beside them, in 80-line windows: source no parser
+# here applies to, and the config and data files that only mean something
+# beside code.
+_WINDOWED_SOURCE = frozenset({".sql", ".dart", ".jl", ".r", ".pl", ".pm", ".clj", ".cljs", ".cljc", ".erl", ".ml",
+                              ".mli", ".fs", ".m", ".mm", ".groovy", ".vue", ".svelte"})
 _CONFIG_AND_DATA = frozenset({".cfg", ".ini", ".yaml", ".yml", ".toml", ".json"})
 CODE_MAX_BYTES = 512 * 1024  # a lockfile, a minified bundle, a fixture dump: not read
 
@@ -112,7 +120,8 @@ def _suffix(rel: str) -> str:
 def is_source(rel: str) -> bool:
     """A file of this name is somebody's program, in a language the code lane reads."""
     suffix = _suffix(rel)
-    return suffix in _WINDOWED_SOURCE or EXTENSION_MAP.get(suffix) not in (None, *BARE_LANGUAGES)
+    return (suffix in _WINDOWED_SOURCE or suffix in DEFINITION_LANGUAGES
+            or EXTENSION_MAP.get(suffix) not in (None, *BARE_LANGUAGES))
 
 
 def read_as_code(rel: str) -> bool:

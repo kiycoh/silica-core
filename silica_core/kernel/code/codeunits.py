@@ -10,11 +10,20 @@ ranks and a hit cites, with its symbol as the section and its lines as the
 span."""
 from __future__ import annotations
 
-from silica_core.kernel.code.codeast.base import BARE_LANGUAGES, extract_skeleton, language_for
+from silica_core.kernel.code.codeast.base import BARE_LANGUAGES, Symbol, extract_skeleton, language_for
+from silica_core.kernel.code.codeast.definitions import definitions
 
 MAX_LINES = 120     # a unit longer than this is split ...
 WINDOW_LINES = 80   # ... into windows of this many lines, under the same title
 _COMMENT = ("#", "//", "/*", "*", "*/", "--", ";")
+
+
+def _symbols(rel: str, text: str) -> list[Symbol]:
+    """The file's symbols, [] where no parser applies or this one failed."""
+    lang = language_for(rel)
+    if lang is None:
+        return definitions(rel, text)
+    return [] if lang in BARE_LANGUAGES else extract_skeleton(text, lang, rel).symbols
 
 
 def units(rel: str, text: str) -> list[tuple[int, str, str]]:
@@ -28,13 +37,8 @@ def units(rel: str, text: str) -> list[tuple[int, str, str]]:
     offs = [0]
     for line in lines:
         offs.append(offs[-1] + len(line))
-    lang = language_for(rel)
-    spans: list[tuple[int, int, str]] = []
-    if lang and lang not in BARE_LANGUAGES:
-        sk = extract_skeleton(text, lang, rel)
-        if not sk.parse_error:
-            spans = [(s.line, min(s.end_line, len(lines)), f"{s.parent}.{s.name}" if s.parent else s.name)
-                     for s in sk.symbols if 0 < s.line <= s.end_line]
+    spans = [(s.line, min(s.end_line, len(lines)), f"{s.parent}.{s.name}" if s.parent else s.name)
+             for s in _symbols(rel, text) if 0 < s.line <= s.end_line]
     # innermost owner per line: a method's lines are the method's, the rest
     # of the class the class's, what no symbol covers the module's
     owner = [""] * (len(lines) + 2)
@@ -71,9 +75,5 @@ def units(rel: str, text: str) -> list[tuple[int, str, str]]:
 
 def outline(rel: str, text: str) -> list[dict]:
     """{level, title, line, end_line} per symbol, a reader's table of contents."""
-    lang = language_for(rel)
-    if not lang or lang in BARE_LANGUAGES:
-        return []
-    sk = extract_skeleton(text, lang, rel)
     return [{"level": 2 if s.parent else 1, "title": f"{s.parent}.{s.name}" if s.parent else s.name,
-             "line": s.line, "end_line": s.end_line} for s in sk.symbols if s.line]
+             "line": s.line, "end_line": s.end_line} for s in _symbols(rel, text) if s.line]

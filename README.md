@@ -619,7 +619,9 @@ one sends your files, prompts or conversation anywhere.
   version `claude plugin list` shows. The first time, uv installs the
   packages pinned in `uv.lock` from PyPI (and a Python build if the machine
   has no Python 3.11 or newer). In a folder whose code is indexed the server
-  also downloads the `potion-retrieval-32M` model from Hugging Face, once.
+  also downloads, once each, the `potion-retrieval-32M` model from Hugging Face
+  and the parsers of the languages it reads (19 MB on Linux) from GitHub.
+  Without the parsers a source file is indexed in unnamed 80-line windows.
   Nothing else is downloaded. If you ran `silica-core models install`, in
   folders of documents it starts [those models](#the-models-on-your-gpu).
 - **Indexing.** In a folder that isn't indexed yet, the mod shows an
@@ -711,7 +713,7 @@ is for.
 
 ## Notes
 
-- **What it reads:** markdown, `.txt`, `.rst` and PDFs with a text layer directly, one PDF page per section; DOCX, EPUB, FB2, RTF, XLS and ODF converted with no extra; scanned PDFs, images, PPTX and XLSX through `silica-core import` with [MinerU](https://github.com/opendatalab/MinerU); audio and video with `ffmpeg` plus `SILICA_STT_BASE_URL`; CSV readable by line, excluded from search. In a source tree the code lane adds source files and their `json`, `yaml`, `toml`, `cfg` and `ini`. `silica-core doctor` says which lanes this machine has.
+- **What it reads:** markdown, `.txt`, `.rst` and PDFs with a text layer directly, one PDF page per section; DOCX, EPUB, FB2, RTF, XLS and ODF converted with no extra; scanned PDFs, images, PPTX and XLSX through `silica-core import` with [MinerU](https://github.com/opendatalab/MinerU); audio and video with `ffmpeg` plus `SILICA_STT_BASE_URL`; CSV readable by line, excluded from search. In a source tree the code lane adds source files and their `json`, `yaml`, `toml`, `cfg` and `ini`: by function, class and method in Python, TypeScript, JavaScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Scala, Bash, Lua, Elixir, Haskell and Zig; in 80-line windows in SQL, Dart, Julia, R, Perl, Clojure, Erlang, OCaml, F#, Objective-C, Groovy, Vue and Svelte. `silica_code_pack` has callers and imports for the first six alone. `silica-core doctor` says which lanes this machine has.
 - **The dense leg:** section embeddings that catch a paraphrase sharing no rare word with the answer. `uv tool install` stays lexical until `silica-core index --embed`, with the `[dense]` extra's local model or any OpenAI-compatible `/v1/embeddings` endpoint. Text leaves the machine only for a remote endpoint, and only after `silica-core index --embed --allow-remote` grants that host once. Variables and reply states in [TOOLS.md](TOOLS.md), the ollama recipe in [public/harnesses.md](public/harnesses.md).
 - **More surfaces:** `silica-core mcp --extended` adds the wikilink tools; `silica-core connect` (extra `[connect]`) hosts the bridge the Obsidian plugin dials into, so writes land through the vault API while the app is open; `silica-core repl` runs a small reference agent over the same tools, the one surface that needs a model (`SILICA_MODEL`).
 - **Not in the core:** no memory lane, prompt injection, summaries or undo journal. Undo is git.

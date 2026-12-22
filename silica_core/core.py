@@ -678,13 +678,18 @@ def _meta_path() -> Path:
 
 
 def _load_meta() -> dict:
-    """The stamps file; an index built by another tokenizer reads as never built."""
+    """The stamps file; an index built by another tokenizer reads as never
+    built, and one whose code was cut by other rules as holding none of its
+    code yet (`recut`), so that is read again and no document is."""
     try:
         meta = orjson.loads(_meta_path().read_bytes())
     except (OSError, ValueError):
         meta = {}
     if meta.get("tokenizer") != TOKENIZER_VERSION:
-        return {"built_at": None, "stamps": {}, "tokenizer": TOKENIZER_VERSION}
+        return {"built_at": None, "stamps": {}, "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
+    if meta.get("code_rules") != _CODE_RULES:
+        meta["recut"] = [rel for rel in meta.get("units", {}) if meta["stamps"].pop(rel, None) is not None]
+        meta["code_rules"] = _CODE_RULES
     return meta
 
 
@@ -1196,7 +1201,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
         meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {}, "unread_pages": {},
-                "tokenizer": TOKENIZER_VERSION}
+                "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
         store = get_store(_index_name())
         if rebuild:  # a unit key of a rebuilt file would otherwise outlive the offset it names
@@ -1250,6 +1255,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 # here has it fifth (ADR-0181): `forget` drops them, as no
                 # offsets are the ones it would be embedded at
                 marked.add(rel)
+        marked.update(meta.pop("recut", ()))
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
@@ -1595,11 +1601,14 @@ _SECTION_LOCK = threading.Lock()
 # of a part (`_source_of`, `_lists_parts`), the page map of a PDF, `_code_units`
 # and the drop of a part's section under 3 tokens. Bump it with any change to
 # them or to the layout of an entry (`_store_sections`), or an entry made the
-# old way is served under the new rules (ADR-0181). A code unit also follows
+# old way is served under the new rules (ADR-0181). What a code file alone is
+# cut by has a number of its own, `_CODE_RULES`, so a new language leaves a
+# library of PDFs as it is. A code unit also follows
 # the tree-sitter grammar installed, which nothing here names, as the index's
 # own unit keys (`units` in the stamps) do not either: `silica-core index
 # --rebuild` drops both.
 _SECTION_RULES = 1
+_CODE_RULES = 2  # 2: fourteen more languages cut at their definitions (codeast.definitions)
 
 
 def _sections_file(rel: str) -> Path:
@@ -1636,6 +1645,8 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
         # (silica-agent's engine does), and a note can be written back with its
         # old mtime. Hence the text's own length and hash.
         stored_key = [rel, stamp[1], TOKENIZER_VERSION, _SECTION_RULES, kind, len(text), _version(text)]
+        if kind == "code":
+            stored_key.append(_CODE_RULES)
         secs = _stored_sections(rel, stored_key, text)
         if secs is None:
             secs = _cut(rel, kind, text, pages)

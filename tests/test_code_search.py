@@ -45,7 +45,7 @@ def test_units_are_symbols_residue_and_windows():
     long = "def f():\n" + "    x = 1\n" * 200
     parts = units("b.py", long)
     assert [t for _o, _p, t in parts] == ["f", "f", "f"] and parts[1][0] == len("def f():\n" + "    x = 1\n" * 79)
-    assert [t for _o, _p, t in units("c.rs", "fn a() {}\n" * 200)] == [""] * 3  # no parser: windows
+    assert [t for _o, _p, t in units("c.sql", "SELECT 1;\n" * 200)] == [""] * 3  # no parser: windows
 
 
 def test_identifiers_are_indexed_whole_and_in_pieces():
@@ -174,3 +174,32 @@ def test_a_refresh_does_not_wait_for_another_builder(root, tmp_path):
         assert not s.is_alive(), "the search waited on the other process's build"
         assert out["index"]["state"] == "stale" and out["index"]["pending"] == 1  # served as committed, and says so
         assert out["hits"] and all(h["path"] != "later.md" for h in out["hits"])
+
+
+def test_an_index_cut_by_older_code_rules_reads_its_code_again_and_nothing_else(root, monkeypatch, tmp_path):
+    """The mtime of a Go file does not move when this version learns to name its
+    functions: its units, and its vectors at the old offsets, are made again;
+    the notes beside it are not."""
+    from silica_core import embeddings
+    from silica_core.kernel.code import codeunits
+
+    (tmp_path / "pkg" / "route.go").write_text("package a\n\nfunc Free() {\n}\n\nfunc Dispatch() {\n}\n", encoding="utf-8")
+    monkeypatch.setattr(root, "_CODE_RULES", root._CODE_RULES - 1)
+    with monkeypatch.context() as older:
+        older.setattr(codeunits, "definitions", lambda rel, text: [])
+        root.build_index()
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == [""]
+
+    monkeypatch.undo()
+    from silica_core.config import CONFIG
+    from silica_core.kernel.recall import paths
+    monkeypatch.setattr(CONFIG, "vault_path", str(tmp_path))
+    monkeypatch.setattr(CONFIG, "index_code", True)
+    monkeypatch.setattr(paths, "index_dir_for", lambda vault, _d=tmp_path / ".idx": _d)
+    root._section_cache.clear()  # another process, the new version's
+    forgotten: list[set[str]] = []
+    monkeypatch.setattr(embeddings, "forget", lambda rels, offsets_of: forgotten.append(set(rels)))
+    assert root.build_index()["changed"] == 2  # store.py and route.go; big.json is over the size, notes.md is no code
+    assert forgotten == [{"pkg/store.py", "pkg/route.go"}]
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+    assert root.build_index()["changed"] == 0 and len(forgotten) == 1
