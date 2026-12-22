@@ -142,7 +142,9 @@ questions). Ranking, in order: BM25 over whole documents; BM25 over
 heading-delimited sections inside the top documents; at most `per_doc`
 sections per document (left out: two, and for a `.pdf` file half of `k` rounded up,
 since a long report answers over several pages); for each hit, the `width`-character window densest
-in idf-weighted query terms, with its line number. In a source tree
+in idf-weighted query terms, with its line number. To rank sections and to place
+windows, each PDF among those top documents counts as its pages and any other
+document as one: over a few long PDFs every word is in every file. In a source tree
 (`sources` in vault.yaml; a git repository by default; `SILICA_INDEX_CODE`
 overrides) a source file is indexed one unit per function, method, class or
 constant (module-level code between them as its own unit, 80-line windows
@@ -292,12 +294,13 @@ prop_unknown?, prop_unreadable?}, index}`.
   `expect_version`, a file edited between the search and the read is refused
   instead of quoted under the hit's line.
 - `score` is the raw BM25 of the section. It is comparable only within one
-  call and is never a probability of relevance or truth.
+  call and is never a probability of relevance or truth. With PDFs among the
+  candidates it may differ for the same page at another `k`.
 - `matched_terms` lists the distinct query terms present in that hit. A code
   unit is also found by its file's name and its three nearest folders, so a
   term here may stand in the hit's `path` and not in its `window`.
 - `coverage` is the share of the query's idf mass that the hit's matched
-  terms carry, from 0 to 1. A hit that matches every rare term is near 1; a
+  terms carry, from 0 to 1, with every file counted as one document, a PDF too. A hit that matches every rare term is near 1; a
   hit that matches only the common words is near 0. A term in `terms_absent`
   counts at the idf BM25 gives a term with document frequency zero, the
   heaviest in the corpus, so a query whose rare words are all absent reads
@@ -442,8 +445,10 @@ names a Jina/Cohere-shaped endpoint on loopback (llama-server with
 with `{model, query, documents, top_n}`; `SILICA_RERANK_MODEL`, default
 `bge-reranker-v2-m3`). It reorders the first `SILICA_RERANK_POOL` (default
 20, never fewer than `k`) of the fused sections, each sent as `<stem> ›
-<heading>` and its 800-character window densest in the query's words, and
-`per_doc` and `k` then cut the new order. It has the last word on code as well. Only order and selection change:
+<heading>` and its 800-character window densest in the query's words. A page of
+a PDF goes whole up to 1,600 characters, and a longer one sends its two densest
+windows, the better score counting; when the server finds a pair too long, all
+go again with one window of 800. `per_doc` and `k` then cut the new order. It has the last word on code as well. Only order and selection change:
 each hit's `score`, `matched_terms`, `coverage` and the reply's
 `terms_absent` read as without it, and a reranked hit carries
 `rerank_score`. The reply's `rerank` says `{"ran": true, "model", "pool"}`,
