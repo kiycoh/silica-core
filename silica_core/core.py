@@ -1290,7 +1290,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                     if old not in keys:
                         store.remove(old)
                 for (off, part, _tf, _dl, title), key in zip(parts, keys):
-                    store.upsert(key, title, part)
+                    store.upsert(key, title + _path_words(rel), part)
                 units[rel] = keys
                 stamps[rel] = mt
                 changed += 1
@@ -1571,6 +1571,16 @@ def _iso(ts: float) -> str:
     return _dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
 
 
+def _path_words(rel: str) -> str:
+    """What a code unit is found by besides its text: the file's name, three
+    times, and its three nearest folders. A function seldom says which part of
+    the program it is in, and its path does. Measured 2026-12-22 on semble's
+    queries, 32 repositories: file nDCG@10 +0.043 [+0.024, +0.066], and +0.018
+    with the name once."""
+    path = Path(rel)
+    return " " + " ".join([path.stem] * 3 + list(path.parent.parts[-3:]))
+
+
 # ---------------------------------------------------------------------------
 # 2. search
 # ---------------------------------------------------------------------------
@@ -1608,7 +1618,7 @@ _SECTION_LOCK = threading.Lock()
 # own unit keys (`units` in the stamps) do not either: `silica-core index
 # --rebuild` drops both.
 _SECTION_RULES = 1
-_CODE_RULES = 2  # 2: fourteen more languages cut at their definitions (codeast.definitions)
+_CODE_RULES = 2  # 2: fourteen more languages cut at their definitions (codeast.definitions), and `_path_words`
 
 
 def _sections_file(rel: str) -> Path:
@@ -1712,6 +1722,8 @@ def _cut(rel: str, kind: str, text: str, pages: list[dict]) -> list[tuple[int, s
     # docs/baseline/2026-09-11-title-boost.md.
     for off, part, title in parts:
         tf = Counter(_tokens(part))
+        if kind == "code" and sum(tf.values()) >= 3:  # a bracket left between two functions is no hit for its file's name
+            tf.update(_tokens(_path_words(rel)))
         if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
             continue
         secs.append((off, part, tf, sum(tf.values()), title))

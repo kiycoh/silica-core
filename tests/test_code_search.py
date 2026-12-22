@@ -203,3 +203,26 @@ def test_an_index_cut_by_older_code_rules_reads_its_code_again_and_nothing_else(
     assert forgotten == [{"pkg/store.py", "pkg/route.go"}]
     assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
     assert root.build_index()["changed"] == 0 and len(forgotten) == 1
+
+
+def test_a_code_file_is_found_by_the_words_of_its_path(root, tmp_path):
+    """No line of the file says `billing` or `invoice`: its folder and its name
+    do. The reply counts them as matched, since the hit's `path` holds them; a
+    note's folder stays out of its words, as before."""
+    (tmp_path / "billing").mkdir()
+    (tmp_path / "billing" / "invoice_total.py").write_text("def add(rows):\n    return sum(rows)\n", encoding="utf-8")
+    (tmp_path / "billing" / "minutes.md").write_text("# Meeting\n\nNothing was decided.\n", encoding="utf-8")
+    root.build_index()
+    reply = root.search("billing invoice")
+    assert [(h["path"], h["section"], h["matched_terms"]) for h in reply["hits"]] == [
+        ("billing/invoice_total.py", "add", ["billing", "invoice"])]
+    assert reply["terms_absent"] == []
+
+
+def test_the_words_of_a_path_are_no_part_of_the_text_served(root, tmp_path):
+    """Nor do they make a hit of a scrap: the `)` left between two functions."""
+    (tmp_path / "invoice.py").write_text("def add(rows):\n    return sum(rows)\n\n(1\n )\n\ndef sub(rows):\n    pass\n", encoding="utf-8")
+    root.build_index()
+    hits = root.search("invoice rows")["hits"]
+    assert {h["section"] for h in hits} == {"add", "sub"}
+    assert hits[0]["window"].strip() in ("def add(rows):\n    return sum(rows)", "def sub(rows):\n    pass")

@@ -283,7 +283,9 @@ prop_unknown?, prop_unreadable?}, index}`.
   instead of quoted under the hit's line.
 - `score` is the raw BM25 of the section. It is comparable only within one
   call and is never a probability of relevance or truth.
-- `matched_terms` lists the distinct query terms present in that hit.
+- `matched_terms` lists the distinct query terms present in that hit. A code
+  unit is also found by its file's name and its three nearest folders, so a
+  term here may stand in the hit's `path` and not in its `window`.
 - `coverage` is the share of the query's idf mass that the hit's matched
   terms carry, from 0 to 1. A hit that matches every rare term is near 1; a
   hit that matches only the common words is near 0. A term in `terms_absent`
