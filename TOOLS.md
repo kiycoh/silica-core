@@ -140,7 +140,7 @@ writes; measured 2026-09-10, with a prompt hook that carried the same ask
 then and ships no more, it took Sonnet from 0 to 17 searches in 20
 questions). Ranking, in order: BM25 over whole documents; BM25 over
 heading-delimited sections inside the top documents; at most `per_doc`
-sections per document (left out: two, and for a PDF half of `k` rounded up,
+sections per document (left out: two, and for a `.pdf` file half of `k` rounded up,
 since a long report answers over several pages); for each hit, the `width`-character window densest
 in idf-weighted query terms, with its line number. In a source tree
 (`sources` in vault.yaml; a git repository by default; `SILICA_INDEX_CODE`
@@ -148,7 +148,9 @@ overrides) a source file is indexed one unit per function, method, class or
 constant (module-level code between them as its own unit, 80-line windows
 where no parser applies), each unit a document to BM25 and a vector to the
 dense leg: the hit's `section` is the qualified symbol, `span` its first and
-last line, and `silica_read(path, section=<symbol>)` serves the body. A PDF's section is a page (its text layer has
+last line, and `silica_read(path, section=<symbol>)` serves the body. A
+name defined more than once in a file (two `impl` blocks of one Rust type)
+is refused there: read the hit's `span` by lines instead. A PDF's section is a page (its text layer has
 no headings), so on a PDF hit widen `width` (1200-1500) rather than reading
 the page: five 1500-char windows cost 60% less than five page reads
 (measured 2026-09-09).

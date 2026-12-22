@@ -215,15 +215,16 @@ class LexicalStore(DiskSynced):
         self._postings = build_postings(self._docs)
         self._name_lower = {path: name.lower() for path, name in self._name.items()}
 
-    def upsert(self, path: str, name: str, body: str) -> None:
+    def upsert(self, path: str, name: str, body: str, body_terms: dict[str, int] | None = None) -> None:
+        """`body_terms` is the body already counted, for a caller that has
+        done so: counting it twice was a third of a code index's time."""
         if path in self._docs:
             self._unindex(path)
-        toks = _tokens(f"{name}\n{body}")
-        tf: dict[str, int] = {}
-        for t in toks:
+        tf: dict[str, int] = dict(body_terms or {})
+        for t in _tokens(f"{name}\n{body}" if body_terms is None else name):
             tf[t] = tf.get(t, 0) + 1
         self._docs[path] = tf
-        self._len[path] = len(toks)
+        self._len[path] = sum(tf.values())
         self._name[path] = name
         for term, f in tf.items():
             self._postings.setdefault(term, {})[path] = f

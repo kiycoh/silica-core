@@ -6,6 +6,8 @@ beside notes and cites the symbol and its lines; the read serves a symbol by
 name; an edit invalidates the file's units; the switch off keeps code out."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from silica_core.kernel.code.codeunits import units
@@ -176,33 +178,100 @@ def test_a_refresh_does_not_wait_for_another_builder(root, tmp_path):
         assert out["hits"] and all(h["path"] != "later.md" for h in out["hits"])
 
 
+GO = "package a\n\nfunc Free() {\n}\n\nfunc Dispatch() {\n}\n"
+
+
+def _as_an_older_version_left_it(root, monkeypatch, *, touch=()):
+    """Build with the Go functions unnamed and no record of the code rules, as
+    0.16 does; `touch` are the files alone that it reads again."""
+    from silica_core.kernel.code import codeunits
+
+    with monkeypatch.context() as older:
+        older.setattr(codeunits, "definitions", lambda rel, text: [])
+        root._section_cache.clear()
+        if touch:  # it shares the folder: what it does not know, it writes back as it was
+            before = root._load_meta().get("code_at", {})
+            root.build_index()
+            meta = root._load_meta()
+            meta["code_at"] = before
+        else:
+            root.build_index()
+            meta = root._load_meta()
+            meta.pop("code_at", None), meta.pop("code_rules")
+        root._meta_path().write_bytes(root.orjson.dumps(meta))
+    import shutil
+    shutil.rmtree(root._paths.index_dir() / "sections", ignore_errors=True)
+    root._section_cache.clear()
+
+
 def test_an_index_cut_by_older_code_rules_reads_its_code_again_and_nothing_else(root, monkeypatch, tmp_path):
     """The mtime of a Go file does not move when this version learns to name its
     functions: its units, and its vectors at the old offsets, are made again;
     the notes beside it are not."""
     from silica_core import embeddings
-    from silica_core.kernel.code import codeunits
 
-    (tmp_path / "pkg" / "route.go").write_text("package a\n\nfunc Free() {\n}\n\nfunc Dispatch() {\n}\n", encoding="utf-8")
-    monkeypatch.setattr(root, "_CODE_RULES", root._CODE_RULES - 1)
-    with monkeypatch.context() as older:
-        older.setattr(codeunits, "definitions", lambda rel, text: [])
-        root.build_index()
-    assert [h["section"] for h in root.search("dispatch")["hits"]] == [""]
-
-    monkeypatch.undo()
-    from silica_core.config import CONFIG
-    from silica_core.kernel.recall import paths
-    monkeypatch.setattr(CONFIG, "vault_path", str(tmp_path))
-    monkeypatch.setattr(CONFIG, "index_code", True)
-    monkeypatch.setattr(paths, "index_dir_for", lambda vault, _d=tmp_path / ".idx": _d)
-    root._section_cache.clear()  # another process, the new version's
+    (tmp_path / "pkg" / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
     forgotten: list[set[str]] = []
     monkeypatch.setattr(embeddings, "forget", lambda rels, offsets_of: forgotten.append(set(rels)))
     assert root.build_index()["changed"] == 2  # store.py and route.go; big.json is over the size, notes.md is no code
     assert forgotten == [{"pkg/store.py", "pkg/route.go"}]
     assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
     assert root.build_index()["changed"] == 0 and len(forgotten) == 1
+
+
+def test_a_file_an_older_version_read_since_is_cut_again(root, monkeypatch, tmp_path):
+    """The plugin and the app share one index folder at two versions."""
+    go = tmp_path / "pkg" / "route.go"
+    go.write_text(GO, encoding="utf-8")
+    root.build_index()
+    go.write_text(GO.replace("Free", "Release"), encoding="utf-8")
+    os.utime(go, (1, 1_900_000_000))
+    _as_an_older_version_left_it(root, monkeypatch, touch=[go])
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+def test_the_first_search_after_an_upgrade_finds_the_code(root, monkeypatch, tmp_path):
+    """However many files wait: at the old offsets none of their functions is a hit."""
+    monkeypatch.setattr(root, "STALE_BUDGET", 0)
+    (tmp_path / "pkg" / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_an_upgrade_keeps_the_code_of_a_folder_it_cannot_read(root, monkeypatch, tmp_path):
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    (shut / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
+    shut.chmod(0)
+    try:
+        root.build_index()
+        assert "shut/route.go" in root._load_meta()["stamps"]
+    finally:
+        shut.chmod(0o755)
+    root.build_index()
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+def test_a_file_named_in_the_question_leaves_room_for_the_others(root, tmp_path):
+    """Each of its thirty functions carries the file's name: alone they fill
+    the pool, `per_doc` keeps two, and three places stayed empty."""
+    (tmp_path / "sessions.py").write_text("".join(f"def step_{n}(value):\n    return value + {n}\n\n\n" for n in range(30)), encoding="utf-8")
+    for n in range(6):
+        (tmp_path / f"client_{n}.py").write_text(f"def connect_{n}(host):\n    # opens one of the sessions\n    return host\n", encoding="utf-8")
+    root.build_index()
+    hits = root.search("sessions", k=5)["hits"]
+    assert len(hits) == 5 and [h["path"] for h in hits].count("sessions.py") == 2
+
+
+def test_a_bracket_left_between_two_functions_takes_no_place(root, tmp_path):
+    for n in range(12):
+        (tmp_path / "billing").mkdir(exist_ok=True)
+        (tmp_path / "billing" / f"part_{n}.ts").write_text(f"class Part{n} {{\n  add(row) {{\n    return row + {n}\n  }}\n}}\n", encoding="utf-8")
+    root.build_index()
+    assert len(root.search("billing", k=5)["hits"]) == 5
 
 
 def test_a_code_file_is_found_by_the_words_of_its_path(root, tmp_path):

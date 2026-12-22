@@ -271,7 +271,7 @@ def test_a_part_that_is_not_its_slice_of_the_text_is_never_stored(root, tmp_path
 
 
 def test_keeping_the_sections_of_a_document_does_not_wait_for_the_disk(root, tmp_path, monkeypatch):
-    """One wait a document was half the time of a first index: 51 s against
+    """On a busy disk one wait a document was half of a first index: 51 s against
     23 on 2,964 files (2026-12-22). An entry that a power cut tears is made
     again (above); the index's own files still wait."""
     from silica_core.kernel.recall import paths

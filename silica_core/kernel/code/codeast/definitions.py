@@ -46,6 +46,11 @@ _ELIXIR_LEAVES = frozenset({"def", "defp", "defmacro", "defmacrop", "defguard", 
 _CLAUSES = frozenset({"haskell", "elixir"})
 
 
+# The parsers come from the network once: where it does not answer, one wait
+# is enough for this process, not one a file.
+_UNAVAILABLE: set[str] = set()
+
+
 def definitions(rel: str, source: str) -> list[Symbol]:
     """Every definition in document order, `parent` the dotted names around
     it. [] when no grammar applies or it cannot be had: the caller cuts the
@@ -53,9 +58,15 @@ def definitions(rel: str, source: str) -> list[Symbol]:
     language = DEFINITION_LANGUAGES.get(os.path.splitext(rel)[1].lower())
     if language is None:
         return []
+    if language in _UNAVAILABLE:
+        return []
     try:
         from tree_sitter_language_pack import get_parser
         parser = get_parser(language)
+    except Exception:
+        _UNAVAILABLE.add(language)
+        return []
+    try:
         # The tree stays named while its nodes are read
         tree = parser.parse(source.encode("utf-8"))
         return _walk(tree.root_node, language)

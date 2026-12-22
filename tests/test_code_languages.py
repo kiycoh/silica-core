@@ -71,5 +71,27 @@ def test_source_a_parser_cannot_read_falls_back_to_windows(monkeypatch):
 
     def no_grammar(_language):
         raise RuntimeError("no network, no grammar")
+    monkeypatch.setattr("silica_core.kernel.code.codeast.definitions._UNAVAILABLE", set())
     monkeypatch.setattr(tree_sitter_language_pack, "get_parser", no_grammar)
     assert [title for _off, _part, title in units("a.go", CASES["a.go"][0])] == [""]
+
+
+def test_a_parser_that_cannot_be_had_is_asked_for_once(monkeypatch):
+    """Behind a proxy that never answers each try is a minute, and it was one a file."""
+    import tree_sitter_language_pack
+
+    from silica_core.kernel.code.codeast import definitions
+    asked: list[str] = []
+
+    def no_grammar(language):
+        asked.append(language)
+        raise RuntimeError("timed out")
+    monkeypatch.setattr(definitions, "_UNAVAILABLE", set())
+    monkeypatch.setattr(tree_sitter_language_pack, "get_parser", no_grammar)
+    for _ in range(3):
+        assert outline("a.go", CASES["a.go"][0]) == []
+    assert asked == ["go"]
+
+
+def test_a_mind_map_is_no_source():
+    assert not is_source("ideas.mm")

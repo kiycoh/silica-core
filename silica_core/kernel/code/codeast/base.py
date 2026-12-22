@@ -107,7 +107,7 @@ DEFINITION_LANGUAGES: dict[str, str] = {
 # here applies to, and the config and data files that only mean something
 # beside code.
 _WINDOWED_SOURCE = frozenset({".sql", ".dart", ".jl", ".r", ".pl", ".pm", ".clj", ".cljs", ".cljc", ".erl", ".ml",
-                              ".mli", ".fs", ".m", ".mm", ".groovy", ".vue", ".svelte"})
+                              ".mli", ".fs", ".m", ".groovy", ".vue", ".svelte"})
 _CONFIG_AND_DATA = frozenset({".cfg", ".ini", ".yaml", ".yml", ".toml", ".json"})
 CODE_MAX_BYTES = 512 * 1024  # a lockfile, a minified bundle, a fixture dump: not read
 

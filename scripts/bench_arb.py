@@ -124,6 +124,8 @@ def silica_rank(root: Path, index_dir: Path, queries: list[str], *, hybrid: bool
     # quarantine it and the next attempt reads that file as line windows.
     banned = _quarantined()
     real_language_for = codeunits.language_for
+    real_definitions = codeunits.definitions
+    codeunits.definitions = lambda rel, text: [] if rel in banned else real_definitions(rel, text)  # type: ignore[assignment]
     if marker is not None:
         handle = marker.open("w", encoding="utf-8")
 

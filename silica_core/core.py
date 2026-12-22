@@ -679,8 +679,11 @@ def _meta_path() -> Path:
 
 def _load_meta() -> dict:
     """The stamps file; an index built by another tokenizer reads as never
-    built, and one whose code was cut by other rules as holding none of its
-    code yet (`recut`), so that is read again and no document is."""
+    built. A code file cut by other rules than these has `_RECUT` for its
+    stamp, which no file on disk has, so it is read again and no document is.
+    What its units were cut at is kept per file (`code_at`), like the notes'
+    `source_at`: an older version sharing the folder stamps what it reads and
+    leaves that as it was."""
     try:
         meta = orjson.loads(_meta_path().read_bytes())
     except (OSError, ValueError):
@@ -688,9 +691,20 @@ def _load_meta() -> dict:
     if meta.get("tokenizer") != TOKENIZER_VERSION:
         return {"built_at": None, "stamps": {}, "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
     if meta.get("code_rules") != _CODE_RULES:
-        meta["recut"] = [rel for rel in meta.get("units", {}) if meta["stamps"].pop(rel, None) is not None]
-        meta["code_rules"] = _CODE_RULES
+        meta.update(code_rules=_CODE_RULES, code_at={})
+    stamps, code_at = meta["stamps"], meta.get("code_at", {})
+    for rel in meta.get("units", {}):
+        if rel in stamps and code_at.get(rel) != stamps[rel]:
+            stamps[rel] = _RECUT
     return meta
+
+
+_RECUT = -1.0
+
+
+def _to_recut(meta: dict, live: dict[str, float]) -> set[str]:
+    """The code files to cut again that can be read now: one the system refuses is in `live` at the stamp it has."""
+    return {rel for rel, mtime in meta["stamps"].items() if mtime == _RECUT != live.get(rel, _RECUT)}
 
 
 def _failures() -> dict[str, str]:
@@ -1216,6 +1230,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         stamps: dict[str, float] = meta["stamps"]
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
+        code_at: dict[str, float] = meta.setdefault("code_at", {})  # code file -> its stamp when these rules cut it
         root = _root()
         sources: dict[str, str] = meta.setdefault("sources", {})  # note -> the file it is a part of; absent = itself
         # The stamp each note's source was read at (ADR-0181). Kept per note, not
@@ -1255,7 +1270,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 # here has it fifth (ADR-0181): `forget` drops them, as no
                 # offsets are the ones it would be embedded at
                 marked.add(rel)
-        marked.update(meta.pop("recut", ()))
+        marked |= _to_recut(meta, live)
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
@@ -1289,10 +1304,10 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 for old in units.get(rel, []):
                     if old not in keys:
                         store.remove(old)
-                for (off, part, _tf, _dl, title), key in zip(parts, keys):
-                    store.upsert(key, title + _path_words(rel), part)
+                for (_off, part, tf, _dl, title), key in zip(parts, keys):
+                    store.upsert(key, title, part, tf)
                 units[rel] = keys
-                stamps[rel] = mt
+                stamps[rel] = code_at[rel] = mt
                 changed += 1
                 continue
             else:
@@ -1319,6 +1334,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             stamps.pop(gone, None)
             skipped.pop(gone, None)
             units.pop(gone, None)
+            code_at.pop(gone, None)
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
             _sections_file(gone).unlink(missing_ok=True)  # nor a deleted document its sections
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:
@@ -1909,7 +1925,9 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
         read_at.get(r) != mt for r, mt in meta.get("stamps", {}).items() if r.lower().endswith(".md"))
     if warm["state"] != "warming" and (
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
-            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))):
+            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))
+            # however many: a unit is found by where it starts, and none starts where the older cut put it
+            or _to_recut(meta, live)):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
         meta = _load_meta()
@@ -2036,9 +2054,20 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             gone |= {_split_key(p)[0] for p in ms if p not in kept}  # what left, not what was named
             members[s] = kept
         ranked_sources = [s for s in ranked_sources if members[s]]
+    # In code a source is one function, so one file can hold the whole pool, a
+    # file named in the question above all (`_path_words`), and `per_doc` then
+    # leaves most of `k` empty: the pool goes on until it spans `k` files
+    pooled = ranked_sources[: _pool(k)]
+    files = {_split_key(s)[0] for s in pooled}
+    for s in ranked_sources[_pool(k):]:
+        if len(files) >= k:
+            break
+        if (rel := _split_key(s)[0]) not in files:
+            files.add(rel)
+            pooled.append(s)
     # a pooled source scores as its best note and matches every term any of its notes does
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
-            set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in ranked_sources[: _pool(k)]]
+            set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]
     dense = dict(dense_docs)  # a document's best section cosine, for `documents`
     text_all = " ".join(groups)
     weights = store.query_idf(_query_terms(text_all))
