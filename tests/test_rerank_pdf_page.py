@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Alessandro Carosia
 
-"""How much of a PDF page the reranker reads: 1,600 characters, twice the
-window of any other section, since a page of a report holds three or four
-times the window. A pair too long for the server goes again with the window
+"""How much of a PDF page the reranker reads: whole up to 1,600 characters,
+and of a longer one the two windows of 800 densest in the question's words,
+scored apart, the better score counting: a page of a report holds three or
+four times the window of any other section. A pair too long for the server goes again with the window
 of the others, so a dense page never costs a search its reranker."""
 from __future__ import annotations
 
@@ -60,11 +61,20 @@ def text_of(document: str) -> str:
     return document.split("\n", 1)[1]  # after `<stem> › p. N`
 
 
-def test_a_long_page_is_read_for_1600_characters(sent):
-    reply = sent.search({"report.pdf": pdf_bytes([page(*[FILL] * 8, FIRST, *[FILL] * 7, SECOND, *[FILL] * 17)])})
-    [[document]] = sent
-    assert len(text_of(document)) == PAGE and FIRST in document and SECOND in document
-    assert reply["rerank"]["ran"] is True
+def test_a_long_page_sends_two_windows_and_takes_the_better_score(sent):
+    sent.score = lambda document: 0.9 if SECOND in document else 0.6 if document.startswith("other") else 0.1
+    reply = sent.search({"report.pdf": pdf_bytes([page(FIRST, *[FILL] * 24, SECOND, *[FILL] * 12)]),
+                         "other.pdf": pdf_bytes(["The turbine of another hall."])})
+    [documents] = sent
+    windows = [text_of(d) for d in documents if d.startswith("report › p. 1")]
+    assert [len(w) for w in windows] == [WINDOW, WINDOW] and FIRST in windows[0] and SECOND in windows[1]
+    assert [(h["path"], h["rerank_score"]) for h in reply["hits"]] == [("report.pdf", 0.9), ("other.pdf", 0.6)]
+    assert reply["rerank"]["ran"] is True and reply["rerank"]["pool"] == 2  # sections, not windows
+
+
+def test_a_window_without_the_questions_words_is_not_sent(sent):
+    sent.search({"report.pdf": pdf_bytes([page(FIRST, *[FILL] * 35)])})
+    assert [len(text_of(d)) for d in sent[0]] == [WINDOW]
 
 
 def test_a_page_of_up_to_1600_characters_goes_whole_and_in_one_piece(sent):
@@ -81,10 +91,10 @@ def test_a_note_keeps_the_window_of_800(sent):
 def test_a_pair_too_long_for_the_server_goes_again_with_800(sent):
     sent.longest = 1200
     digits = "4417 9023 5518 7730 2946 1183 6052 8841 3379 5906 7124 4805 9963 2071 6638 1547 8290"
-    reply = sent.search({"report.pdf": pdf_bytes([page("turbine", *[digits] * 30)]), "note.md": b"# Hall\n\nThe turbine of the hall.\n"})
+    reply = sent.search({"report.pdf": pdf_bytes([page("turbine", *[digits] * 16)]), "note.md": b"# Hall\n\nThe turbine of the hall.\n"})
     assert reply["rerank"]["ran"] is True
     asked, again = sent
-    assert max(len(text_of(d)) for d in asked) == PAGE and max(len(text_of(d)) for d in again) == WINDOW
+    assert WINDOW < max(len(text_of(d)) for d in asked) <= PAGE and max(len(text_of(d)) for d in again) == WINDOW
     assert len(asked) == len(again) == 2
 
 

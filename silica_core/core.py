@@ -2369,7 +2369,7 @@ def _texts_by_length(left: list[str], lengths: set[int]) -> dict[int, set[bytes]
     return by_length
 
 
-_PAGE_CHARS = 2 * _WINDOW_CHARS  # what the reranker reads of a page of a PDF
+_PAGE_WINDOWS = 2  # how many windows the reranker reads of a page of a PDF
 
 
 def _reranked(query: str, order: list[tuple[str, int]], pool: int,
@@ -2382,9 +2382,10 @@ def _reranked(query: str, order: list[tuple[str, int]], pool: int,
     `<stem> › <heading>` and its `_WINDOW_CHARS` window densest in the
     query's words: the cross-encoder's measured budget, unsnapped as the
     kernel benchmarked it, where the hit's own window is the caller's width.
-    A page of a PDF, three or four windows long in a report, sends
-    `_PAGE_CHARS`; digits or a dense script can make that more tokens than
-    the server takes, and then every section goes again with one window."""
+    A page of a PDF, three or four windows long in a report, sends up to
+    `_PAGE_WINDOWS` and takes the better score; one that fits in them goes
+    whole. Digits or a dense script can make that more tokens than the
+    server takes, and then every section goes again with one window."""
     from silica_core import embeddings, rerank
     if host := rerank.refused_host():
         return order, {"ran": False, "why": f"SILICA_RERANK_BASE_URL names {host}, not this machine: "
@@ -2393,18 +2394,22 @@ def _reranked(query: str, order: list[tuple[str, int]], pool: int,
     if not head:
         return order, {"ran": False, "why": "no section ranked, nothing to rerank"}, {}
 
-    def passages(page_chars: int) -> list[str]:
-        out = []
-        for path, off in head:
+    def scores(page_windows: int) -> list[float]:
+        sent = []
+        for i, (path, off) in enumerate(head):
             _score, part, _matched, title = scored[(path, off)]
-            width = page_chars if path.lower().endswith(".pdf") else _WINDOW_CHARS
-            out.append(embeddings.unit_text(_stem(path), title, best_window_spans(part, text_all, width, 1, weights)[0][1]))
-        return out
+            n = page_windows if path.lower().endswith(".pdf") else 1
+            sent += [(i, embeddings.unit_text(_stem(path), title, window))
+                     for _off, window in best_window_spans(part, text_all, _WINDOW_CHARS, n, weights)]
+        best = [-math.inf] * len(head)
+        for (i, _doc), score in zip(sent, rerank.scores(query, [doc for _i, doc in sent])):
+            best[i] = max(best[i], score)
+        return best
     try:
         try:
-            got = rerank.scores(query, passages(_PAGE_CHARS))
+            got = scores(_PAGE_WINDOWS)
         except rerank.TooLong:
-            got = rerank.scores(query, passages(_WINDOW_CHARS))
+            got = scores(1)
     except Exception as e:  # down, slow, refused or malformed: the fused order is still a right answer, and the reply says why
         return order, {"ran": False, "why": f"rerank failed, fused order kept: {type(e).__name__}: {e}"}, {}
     by_score = sorted(range(len(head)), key=lambda i: -got[i])  # stable: a tie keeps the fused order
