@@ -2055,17 +2055,24 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             gone |= {_split_key(p)[0] for p in ms if p not in kept}  # what left, not what was named
             members[s] = kept
         ranked_sources = [s for s in ranked_sources if members[s]]
-    # In code a source is one function, so one file can hold the whole pool, a
-    # file named in the question above all (`_path_words`), and `per_doc` then
-    # leaves most of `k` empty: the pool goes on until it spans `k` files
-    pooled = ranked_sources[: _pool(k)]
-    files = {_split_key(s)[0] for s in pooled}
-    for s in ranked_sources[_pool(k):]:
+    # In code a source is one function, so code has places of its own: beside
+    # whole notes it took them all, and with fourteen languages more cut by
+    # function the note a heading came from was in the first five for 0.84 of
+    # 337 headings, 0.93 before and with this (29 repositories, 2026-12-22).
+    # One file can hold every place of code too, a file named in the question
+    # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
+    # they go on until they span `k` files
+    code_sources = [s for s in ranked_sources if _is_code(_split_key(s)[0])]
+    pool = set(code_sources[: _pool(k)])
+    files = {_split_key(s)[0] for s in pool}
+    for s in code_sources[_pool(k):]:
         if len(files) >= k:
             break
         if (rel := _split_key(s)[0]) not in files:
             files.add(rel)
-            pooled.append(s)
+            pool.add(s)
+    pool.update([s for s in ranked_sources if not _is_code(_split_key(s)[0])][: _pool(k)])
+    pooled = [s for s in ranked_sources if s in pool]
     # a pooled source scores as its best note and matches every term any of its notes does
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
             set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]

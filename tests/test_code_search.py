@@ -308,3 +308,15 @@ def test_code_is_reordered_only_among_the_places_code_holds(root, tmp_path):
     paths = [h["path"] for h in root.search("retryPolicy backoff retry policy")["hits"]]
     assert paths[0] == "guide.md"
     assert paths.index("policy.py") < paths.index("calls.py")
+
+
+def test_functions_do_not_crowd_a_note_out(root, tmp_path):
+    """Each function is ranked beside whole notes, so forty that hold a word of
+    the question took every candidate place, and the note was never read."""
+    (tmp_path / "guide.md").write_text("# Guide\n\n" + "Other matters of the project, at length.\n\n" * 60
+                                       + "## Custom retry\n\nHow a custom retry is set.\n", encoding="utf-8")
+    (tmp_path / "retry").mkdir()
+    for n in range(40):
+        (tmp_path / "retry" / f"retry_{n}.py").write_text(f"def custom_retry_{n}(retry):\n    return retry\n", encoding="utf-8")
+    root.build_index()
+    assert "guide.md" in [h["path"] for h in root.search("Custom retry")["hits"]]
