@@ -54,6 +54,9 @@ from silica_core.kernel.vault_manifest import searched_as_code
 
 _UNIT_CHARS = 6000
 _BATCH = 16
+# What a model in this process is asked for at once: no request to keep small, and the 35,503 functions of
+# laravel-framework take 2.9 s in these, 4.8 s in sixteens, for the same vectors (2026-12-22).
+_LOCAL_BATCH = 1024
 # Seconds between saves of a build's rows: each save rewrites the whole store
 # (50 MB at 49k sections of 1,024 dimensions), so not per document, and a
 # build stopped between two loses at most this much of its embedder's work.
@@ -349,11 +352,12 @@ def _static_model():
 _QUESTION_WAIT_S = 10.0
 
 
-def embed_texts(texts: list[str]) -> list[list[float] | None]:
-    """One vector per text, in order, None where the endpoint answered one that
-    is not numbers (`_post`). Raises on a refused or unreachable endpoint."""
+def embed_texts(texts: list[str]) -> list[Any]:
+    """One vector per text, in order: a list of floats, a numpy row from a model
+    in this process, None where the endpoint answered one that is not numbers
+    (`_post`). Raises on a refused or unreachable endpoint."""
     if _local_model():
-        return [[float(x) for x in v] for v in _static_model().encode(texts)]
+        return list(_static_model().encode(texts))
     import httpx
 
     from silica_core import models
@@ -415,7 +419,8 @@ def unit_text(stem: str, title: str, part: str) -> str:
     return f"{stem} › {title}\n{part[:_UNIT_CHARS]}" if title else f"{stem}\n{part[:_UNIT_CHARS]}"
 
 
-def _unit(vec: list[float]) -> array:
+def _unit(vec: Sequence[float]) -> array:
+    vec = [float(x) for x in vec]  # a numpy row would be summed in its own 32 bits
     n = math.sqrt(sum(x * x for x in vec))
     return array("f", [x / n for x in vec] if n else vec)
 
@@ -664,7 +669,8 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
     # build would write: every refresh a search makes lands there, and each
     # one rewrote the whole file (108 MB of float32 for silica-internal).
     dirty = not loaded or not _path_of(_mine()).exists() or len(keep) != len(meta["docs"]) or bool(meta.get("stale_pdfs"))
-    embedded, refused, batch, last_save = 0, 0, [], time.monotonic()
+    embedded, refused, batch, waiting, last_save = 0, 0, [], 0, time.monotonic()
+    batch_size = _LOCAL_BATCH if _local_model() else _BATCH
     if progress and todo:  # the stage is this one from its start: the first document may take minutes
         progress(0, len(todo))
     try:
@@ -672,8 +678,9 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
             secs = secs() if callable(secs) else secs
             if secs:
                 batch.append((rel, mt, secs))
+                waiting += len(secs)
             # Several small documents share one request, as one list did before.
-            if batch and (done == len(todo) or sum(len(s) for _r, _m, s in batch) >= _BATCH):
+            if batch and (done == len(todo) or waiting >= batch_size):
                 texts = [CONFIG.embedding_doc_prefix + text for _r, _m, s in batch for _off, text in s]
                 answered = iter(embed_texts(texts))
                 got = [(brel, bmt, len(s), [(off, vec) for (off, _t), vec in zip(s, answered) if vec is not None])
@@ -691,7 +698,7 @@ def build(units: Sequence[tuple[str, float, Sections | Callable[[], Sections]]],
                     row += len(kept)
                 embedded += len(vecs)
                 refused += len(texts) - len(vecs)
-                batch, dirty = [], True
+                batch, waiting, dirty = [], 0, True
                 if not row and refused >= _NONE_AT_ALL:
                     break
                 if row and time.monotonic() - last_save > _SAVE_S:

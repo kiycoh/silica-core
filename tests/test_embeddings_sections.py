@@ -11,6 +11,8 @@ import re
 
 import pytest
 
+from silica_core.embeddings import embed_texts as _real_embed_texts  # `root` puts a fake in its place
+
 # A bag-of-words embedder over a synonym-folded vocabulary: cosine is high
 # between texts that say the same thing in different words, which is the
 # one property of a real embedder the search relies on.
@@ -708,3 +710,59 @@ def test_the_engines_stamp_follows_the_vectors_in_use(root, tmp_path, monkeypatc
     assert embeddings.stamp() == 0
     root.build_index(embed=True)
     assert embeddings.stamp() == embeddings._meta_path().stat().st_mtime_ns and embeddings._meta_path().name != "embed.json"
+
+
+class _StaticModel:
+    """Answers numpy rows, as model2vec does; `asked` holds how many texts each call had."""
+    def __init__(self):
+        self.asked: list[int] = []
+
+    def encode(self, texts):
+        np = pytest.importorskip("numpy")
+        self.asked.append(len(texts))
+        return np.asarray(fake_embed(texts), dtype=np.float32) / np.float32(3)  # thirds: no component is a short float
+
+
+@pytest.fixture
+def static_model(root, tmp_path, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(embeddings, "embed_texts", _real_embed_texts)
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "")
+    monkeypatch.setattr(CONFIG, "embedding_model", "model2vec/test/static")
+    model = _StaticModel()
+    monkeypatch.setattr(embeddings, "_static_model", lambda: model)
+    for i in range(40):
+        (tmp_path / f"n{i}.md").write_text(f"# Note {i}\n\nThe car number {i} has an engine and wheels.\n", encoding="utf-8")
+    return model
+
+
+def test_a_model_in_this_process_is_asked_for_many_sections_at_once(static_model, root):
+    """16 at a time is an endpoint's request. In this process it was 1,094 calls
+    for the 35,503 functions of laravel-framework, 4.8 s where 1,024 at a time
+    takes 2.9 s for the same vectors (2026-12-22)."""
+    built = root.build_index(embed=True)
+    assert built["embeddings"]["embedded"] == 44 and static_model.asked == [44]
+
+
+def test_an_endpoint_is_still_asked_for_a_few_sections_at_once(static_model, root, monkeypatch):
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    monkeypatch.setattr(CONFIG, "embedding_base_url", "http://localhost:9/v1")
+    monkeypatch.setattr(CONFIG, "embedding_model", "fake")
+    asked: list[int] = []
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: asked.append(len(texts)) or fake_embed(texts))
+    assert root.build_index(embed=True)["embeddings"]["embedded"] == 44
+    assert max(asked) <= embeddings._BATCH + 1, "a document's sections are not divided"  # a.md has two
+
+
+def test_a_static_models_vectors_are_kept_as_it_answers_them_and_stored_the_same(static_model, root, tmp_path):
+    """A list of Python floats for each vector was 1.7 s of laravel-framework's first index."""
+    from silica_core import embeddings
+    answered = embeddings.embed_texts(["car engine", "hound"])
+    assert all(type(row).__module__ == "numpy" for row in answered)
+    lists = [[float(x) for x in row] for row in answered]
+    assert embeddings._quantize(answered) == embeddings._quantize(lists)
+    assert [embeddings._unit(row) for row in answered] == [embeddings._unit(row) for row in lists], "a question's cosines do not move"
+    root.build_index(embed=True)
+    assert root.search("automobile")["hits"][0]["dense"] > 0.5

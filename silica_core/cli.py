@@ -186,6 +186,9 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+CUTTING_PROCESSES = 4  # eight cut laravel-framework in 1.9 s, four in 2.4, and hold half the memory (2026-12-22)
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows hands a piped stdout the console code page, and the first note
     # with an arrow or a CJK character then dies inside print. Every reply
@@ -205,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         return models.install(ask=(lambda question: True) if a.yes else _asked, device=a.device)
     root = _bind_root(a.vault)
     import silica_core.core as core
+    if argv is None:  # the process is this command's own; a caller that passes the words has a file of its own, which each new process would run
+        core.cutting_processes = CUTTING_PROCESSES
 
     if a.cmd == "files":
         return _emit(core.files(folder=a.folder, status=a.status, limit=a.limit, cursor=a.cursor, since=a.since))

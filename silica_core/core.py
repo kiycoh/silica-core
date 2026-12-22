@@ -10,6 +10,7 @@ import contextlib
 import functools
 import hashlib
 import itertools
+import logging
 import math
 import operator
 import os
@@ -22,7 +23,7 @@ import time
 import zlib
 from collections import Counter, OrderedDict
 from pathlib import Path
-from typing import Annotated, Any, Callable, NamedTuple, Protocol
+from typing import Annotated, Any, Callable, Iterator, NamedTuple, Protocol
 
 import orjson
 import yaml
@@ -1214,6 +1215,72 @@ def prune_index(remove: bool = False) -> dict:
     return plan
 
 
+# How many processes a build cuts source files in. The command line and the
+# server raise it (cli.main); a program that embeds the engine never does, since
+# a new process runs that program's own file again.
+cutting_processes = 1
+_FEWEST_FILES_FOR_PROCESSES = 200  # under it they take longer to start than they save
+_FILES_AT_ONCE = 32
+
+
+def _begin_cutting(home: Path, vault: str) -> None:
+    """What a cutting process knows of the one that started it, and that it ends with it, however that one ends."""
+    import multiprocessing
+    import signal
+
+    def end_with(parent: Any) -> None:
+        parent.join()
+        os._exit(1)
+
+    if parent := multiprocessing.parent_process():
+        threading.Thread(target=end_with, args=(parent,), daemon=True).start()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is the parent's to answer
+    _paths._SILICA_HOME = home
+    CONFIG.vault_path, CONFIG.index_code = vault, True
+
+
+def _keep_sections_of(rels: list[str]) -> None:
+    """Leaves each file's sections on disk, where the build reads them."""
+    for rel in rels:
+        with contextlib.suppress(Exception):  # the build finds nothing kept, cuts the file itself and says what is wrong
+            _sections_of(rel)
+        _section_cache.clear()
+
+
+def _cut_ahead(todo: list[tuple[str, float]]) -> Iterator[tuple[str, float]]:
+    """`todo` as it is, each source file once its sections are kept on disk by
+    another process (`cutting_processes`): 9.6 s of the first index of
+    laravel-framework are 2.4 s in four (2026-12-22). A process that fails or
+    cannot start costs time alone: what it did not keep is cut where it is read."""
+    code = [rel for rel, _mt in todo if _is_code(rel)]
+    processes = min(cutting_processes, os.cpu_count() or 1)
+    if processes < 2 or len(code) < _FEWEST_FILES_FOR_PROCESSES or getattr(_ENGINE_PIN, "pin", None) is not None \
+            or any(map(missing_parser, {os.path.splitext(rel)[1]: rel for rel in code}.values())):  # downloaded here, once, or by nobody
+        yield from todo
+        return
+    given = 0
+    try:
+        import concurrent.futures
+        import multiprocessing
+
+        pinned = _paths.pinned_vault()
+        with concurrent.futures.ProcessPoolExecutor(
+                processes, mp_context=multiprocessing.get_context("spawn"), initializer=_begin_cutting,  # a fork copies locks other threads hold
+                initargs=(_paths._SILICA_HOME, pinned if pinned is not None else CONFIG.vault_path)) as pool:
+            blocks = [todo[i:i + _FILES_AT_ONCE] for i in range(0, len(todo), _FILES_AT_ONCE)]
+            ahead = 2 * processes  # few enough that a server told to stop is not kept waiting for a whole folder
+            kept = [pool.submit(_keep_sections_of, [rel for rel, _mt in block if _is_code(rel)]) for block in blocks[:ahead]]
+            for i, block in enumerate(blocks):
+                kept[i].result()
+                if i + ahead < len(blocks):
+                    kept.append(pool.submit(_keep_sections_of, [rel for rel, _mt in blocks[i + ahead] if _is_code(rel)]))
+                yield from block
+                given += len(block)
+    except (ImportError, OSError, RuntimeError) as e:  # no semaphores in a sandbox, a process killed, the interpreter shutting down
+        logging.getLogger(__name__).warning("source files are cut in one process: %s", e)
+    yield from todo[given:]
+
+
 def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, float] | None = None,
                  allow_remote: bool = False, progress: Callable[[str, int, int], None] | None = None) -> dict:
     """Build or refresh the document index. Incremental by mtime; `rebuild`
@@ -1302,7 +1369,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         last_flush, spacing = time.monotonic(), _FLUSH_S
         todo = [(rel, mt) for rel, mt in live.items()
                 if rebuild or not (stamps.get(rel) == mt or skipped.get(rel, {}).get("mtime") == mt)]
-        for done, (rel, mt) in enumerate(todo, 1):
+        for done, (rel, mt) in enumerate(_cut_ahead(todo), 1):
             # Here and not at the end of the loop, which a code file and a scan never reach
             if done > 1 and (began := time.monotonic()) - last_flush > spacing:
                 _flush(store, meta, failed)
