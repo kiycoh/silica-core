@@ -2125,7 +2125,6 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
             set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]
     text_all = " ".join(groups)
-    weights = store.query_idf(_query_terms(text_all))
     secs: list[tuple[str, int, str, Counter, int, str]] = []
     cosines: dict[tuple[str, int], float] = {}  # the pool's part of `dense_secs`, by where each section starts in the text read here
     texts: dict[str, str] = {}
@@ -2151,9 +2150,12 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             cosines.update(((rel, off), dense_secs[name]) for off, _part, _tf, _dl, title in parts
                            if (name := (rel, _vector_name(rel, off, title))) in dense_secs)
     avg = (sum(s[4] for s in secs) / len(secs)) if secs else 1.0
+    weights, rarity = store.query_idf(_query_terms(text_all)), known
+    if pages := [(rel, tf) for rel, _off, _part, tf, _dl, _title in secs if rel.lower().endswith(".pdf")]:
+        weights, rarity = _page_idf(store, weights, pages), _page_idf(store, known, pages)
 
     def bm25(tf: Counter, dl: int, terms: set) -> float:
-        return sum(known[t] * (tf[t] * (K1 + 1)) / (tf[t] + K1 * (1 - B + B * dl / avg)) for t in terms)
+        return sum(rarity[t] * (tf[t] * (K1 + 1)) / (tf[t] + K1 * (1 - B + B * dl / avg)) for t in terms)
 
     # every section of the pool that some leg can rank: a lexical match in any
     # group, or (hybrid) a vector; `scored` keeps what the reply shows
@@ -2314,6 +2316,21 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             **({"rerank": rerank_leg} if rerank_leg else {}),
             # the counts (notes, pending, stale paths) are the whole root's
             "index": {"state": state["state"]} if scoped else state}
+
+
+def _page_idf(store: LexicalStore | ScopedStore, terms: dict[str, float], pages: list[tuple[str, Counter]]) -> dict[str, float]:
+    """BM25 idf of `terms`, all held by `store`, with each PDF of `pages`
+    (path, words of the page) counted as its pages and any other document as
+    one. Counted as files, a word in each of 14 PDFs weighs 0.03 however few
+    pages hold it, and the window scan gives 1.0 to a word it does not know:
+    the reranker was shown the part of a page densest in "what" and "does"."""
+    pdfs = {rel for rel, _tf in pages}
+    n = len(store) - len(pdfs) + len(pages)
+    out = {}
+    for t in terms:
+        df = sum(p not in pdfs for p in store.paths_with(t)) + sum(t in tf for _rel, tf in pages)
+        out[t] = math.log(1 + (n - df + 0.5) / (df + 0.5))
+    return out
 
 
 def _sections_shown(path: str, k: int) -> int:
