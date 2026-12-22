@@ -29,11 +29,11 @@ _ASKED_FOR = re.compile(r"\b(?:test(?:s|ed|ing)?|specs?|examples?|benchmarks?|fi
 def _names(question: str) -> set[str]:
     """The identifiers a question holds. One that is nothing else is read as
     a name from a capital, a `_` or a qualifier on, unless it is a file's
-    (`setup.py`) or a version's; in a sentence `Parse` or `open` is a word."""
+    (`setup.py`, but `Response.json` is a method) or a version's; in a sentence `Parse` or `open` is a word."""
     question = question.strip()
     if _QUALIFIED.fullmatch(question) and re.search(r"[A-Z_]|\W", question):
         last = re.split(r"\W+", question)[-1]
-        return set() if last[0].isdigit() or read_as_code(question) else {last}
+        return set() if last[0].isdigit() or question[0].islower() and read_as_code(question) else {last}
     return set(_IDENTIFIER.findall(question))
 
 

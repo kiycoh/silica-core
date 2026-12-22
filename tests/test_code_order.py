@@ -60,6 +60,11 @@ def test_a_file_name_or_a_version_names_no_symbol():
     assert _ordered(units, "v1.2")[0] == "release.py:notes"
 
 
+def test_a_method_called_as_a_file_ends_is_still_a_method():
+    units = _units("calls.py:run", "more.py:walk", "models.py:Response.json")
+    assert _ordered(units, "Response.json")[0] == "models.py:Response.json"
+
+
 def test_only_what_tests_are_called_counts_as_a_test():
     for path in ("tls/CipherSuite.go", "ast/TypeSpec.ts"):
         assert _ordered(_units(f"{path}:pick", "src/client.py:send"), "how is it chosen")[0] == f"{path}:pick", path

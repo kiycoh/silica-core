@@ -33,6 +33,7 @@ class _Table(NamedTuple):
 
 
 _loaded: _Table | None = None
+_fetching: threading.Thread | None = None
 FETCH_WAIT_S = 30.0  # with packets dropped the download gave up after 394 s
 
 
@@ -77,11 +78,13 @@ def _download() -> None:
 
 def fetch() -> None:
     """Download the table where it is missing, waiting `FETCH_WAIT_S` at most:
-    the download goes on behind, and the first search after it ends uses it."""
-    if unavailable():
-        thread = threading.Thread(target=_download, name="silica-code-words", daemon=True)
-        thread.start()
-        thread.join(FETCH_WAIT_S)
+    the download goes on behind, and the first search after it ends uses it.
+    Tried once a process: a host with no network builds at every change."""
+    global _fetching
+    if _fetching is None and unavailable():
+        _fetching = threading.Thread(target=_download, name="silica-code-words", daemon=True)
+        _fetching.start()
+        _fetching.join(FETCH_WAIT_S)
 
 
 def unavailable() -> str | None:

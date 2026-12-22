@@ -2062,18 +2062,21 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # One file can hold every place of code too, a file named in the question
     # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
     # they go on until they span `k` files
-    code_sources = [s for s in ranked_sources if _is_code(_split_key(s)[0])]
-    code_places = max(5 * k, 10)
-    pool = set(code_sources[:code_places])
-    files = {_split_key(s)[0] for s in pool}
-    for s in code_sources[code_places:]:
-        if len(files) >= k:
+    pooled: list[str] = []
+    files: set[str] = set()  # of the pooled units
+    code_places, note_places = max(5 * k, 10), _pool(k)
+    for s in ranked_sources:
+        if code_places <= 0 and note_places <= 0 and len(files) >= k:
             break
-        if (rel := _split_key(s)[0]) not in files:
+        rel = _split_key(s)[0]
+        if not _is_code(rel):
+            if note_places > 0:
+                pooled.append(s)
+            note_places -= 1
+        elif code_places > 0 or (len(files) < k and rel not in files):
+            pooled.append(s)
             files.add(rel)
-            pool.add(s)
-    pool.update([s for s in ranked_sources if not _is_code(_split_key(s)[0])][: _pool(k)])
-    pooled = [s for s in ranked_sources if s in pool]
+            code_places -= 1
     # a pooled source scores as its best note and matches every term any of its notes does
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
             set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]

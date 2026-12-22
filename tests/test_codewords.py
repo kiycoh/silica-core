@@ -63,16 +63,19 @@ def test_a_fetch_that_hangs_is_left_behind_and_a_later_one_is_used(monkeypatch):
     release, state = threading.Event(), {"table": "not in the cache"}
 
     def download():
-        release.wait(5)
+        release.wait(20)
         state["table"] = object()
 
+    monkeypatch.setattr(codewords, "_fetching", None)
     monkeypatch.setattr(codewords, "_download", download)
     monkeypatch.setattr(codewords, "_table", lambda: state["table"])
     monkeypatch.setattr(codewords, "FETCH_WAIT_S", 0.05)
     codewords.fetch()
     assert codewords.unavailable() == "not in the cache"
+    monkeypatch.setattr(codewords, "FETCH_WAIT_S", 60)
+    codewords.fetch()  # a host that builds at every change does not wait again: this returns, or the test hangs
+    assert not release.is_set() and codewords.unavailable() == "not in the cache"
     release.set()
-    codewords.fetch()
     for _ in range(100):
         if codewords.unavailable() is None:
             break

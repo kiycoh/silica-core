@@ -17,6 +17,7 @@ etc. are methods, not properties. All internal helpers use that calling conventi
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -124,6 +125,7 @@ def is_source(rel: str) -> bool:
             or EXTENSION_MAP.get(suffix) not in (None, *BARE_LANGUAGES))
 
 
+@functools.lru_cache(maxsize=65_536)  # a search asks once a unit: 110,000 times on 35,000 of them
 def read_as_code(rel: str) -> bool:
     """Whether the code lane, when it is on, reads a file of this name."""
     return is_source(rel) or _suffix(rel) in _CONFIG_AND_DATA
