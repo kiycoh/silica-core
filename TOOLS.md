@@ -392,7 +392,9 @@ embedded again, and never written: both versions may serve one folder). The leg 
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
-run while the search stayed lexical: `off` (no embedder named, or, under
+run while the search stayed lexical. With `"code_words"` it ran, but the
+table of learned word weights that also orders the code could not be had, and
+why. The states: `off` (no embedder named, or, under
 `--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
 says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval

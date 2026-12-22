@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 import orjson
 
+from silica_core import codewords
 from silica_core.config import CONFIG
 from silica_core.kernel.recall import paths as _paths
 from silica_core.kernel.vault_manifest import searched_as_code
@@ -253,6 +254,8 @@ def warm_up() -> threading.Thread:
             _LEXICAL.set()
             if _local_model():
                 _static_model()  # loaded, or fetched, now: `ready` promises the first query no wait and no surprise
+                if CONFIG.index_code:
+                    codewords.unavailable()  # the same for its table; without it a search goes on, and says so
             else:
                 models.wait_first_answer(CONFIG.embedding_base_url)  # or a build at a starting server fails for the session
             out = core.build_index(embed=True)

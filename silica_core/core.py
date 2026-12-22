@@ -1889,7 +1889,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # The dense leg is the user's call, made at index time, not the caller's:
     # it runs whenever the vectors are there and the query may go to the
     # endpoint; otherwise the reply says why and the search stays lexical.
-    from silica_core import embeddings
+    from silica_core import codewords, embeddings
     warm = embeddings.warmup_state()
     leg: dict[str, Any]
     if not embeddings.enabled():  # first: a warm-up with no embedder builds the words' index alone
@@ -2063,9 +2063,9 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
     # they go on until they span `k` files
     code_sources = [s for s in ranked_sources if _is_code(_split_key(s)[0])]
-    pool = set(code_sources[: _pool(k)])
+    pool = set(code_sources[: 5 * k])
     files = {_split_key(s)[0] for s in pool}
-    for s in code_sources[_pool(k):]:
+    for s in code_sources[5 * k:]:
         if len(files) >= k:
             break
         if (rel := _split_key(s)[0]) not in files:
@@ -2137,6 +2137,13 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # Code changes places with code alone: ordered with the notes, a note was
     # first for 0.34 of the questions it answers, against 0.81 (2026-12-22)
     code = {key: fused_secs[key] for key in order if _is_code(key[0])}
+    if code and hybrid and embeddings._local_model():
+        if why := codewords.unavailable():
+            leg = {**leg, "code_words": why}
+        else:  # counted twice: with one vote the gain on code was 0.030, with two 0.036 (32 repositories, 2026-12-22)
+            learned = dict(zip(code, codewords.scores(text_all, [scored[key][1] + _path_words(key[0]) for key in code])))
+            for key, vote in _rrf([sorted((key for key in code if learned[key]), key=lambda key: (-learned[key], key))]).items():
+                code[key] += 2 * vote
     in_order = iter(_code_ordered(code, {key: scored[key][3] for key in code}, groups))
     order = [next(in_order) if key in code else key for key in order]
     from silica_core import rerank

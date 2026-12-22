@@ -388,7 +388,7 @@ This is what the Claude Code plugin and every entry `silica-core setup` writes d
 | Folder | With the models installed | Without them |
 |---|---|---|
 | documents | words, EmbeddingGemma 2 and the reranker | words alone |
-| code | words and `potion-retrieval-32M`, a small static model that needs no GPU | the same |
+| code | words, `potion-retrieval-32M` and, for the order of the code, `shimmer`: small static models that need no GPU | the same |
 
 Without the models, the first search of a session in a folder of documents says
 in its `dense` field that it ranked by words alone, and which command adds them.
@@ -619,8 +619,8 @@ one sends your files, prompts or conversation anywhere.
   version `claude plugin list` shows. The first time, uv installs the
   packages pinned in `uv.lock` from PyPI (and a Python build if the machine
   has no Python 3.11 or newer). In a folder whose code is indexed the server
-  also downloads, once each, the `potion-retrieval-32M` model from Hugging Face
-  and the parsers of the languages it reads (19 MB on Linux) from GitHub.
+  also downloads, once each, the `potion-retrieval-32M` and `shimmer` (1.5 MB)
+  models from Hugging Face and the parsers of the languages it reads (19 MB on Linux) from GitHub.
   Without the parsers a source file is indexed in unnamed 80-line windows;
   once they can be downloaded, `silica-core index --rebuild` names them.
   Nothing else is downloaded. If you ran `silica-core models install`, in

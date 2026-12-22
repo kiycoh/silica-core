@@ -166,6 +166,6 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # The [dense] extra's array library ships stubs written for 3.12+ (`type`
 # statements), and this gate type-checks as 3.11: found, not followed.
-module = ["numpy", "numpy.*", "model2vec", "model2vec.*"]
+module = ["numpy", "numpy.*", "model2vec", "model2vec.*", "safetensors.*", "tokenizers", "huggingface_hub"]
 follow_imports = "skip"
 ignore_missing_imports = true
