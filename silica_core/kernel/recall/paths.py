@@ -109,8 +109,11 @@ os.umask(_UMASK)
 _NEW_FILE_MODE = 0o666 & ~_UMASK
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, *, wait_until_on_disk: bool = True) -> None:
     """Torn-write-proof write: tmp file in the same dir, fsync, os.replace.
+
+    `wait_until_on_disk=False` leaves the fsync out, for a file its reader
+    checks and can make again: only a power cut can tear it.
 
     For derived indexes and bundles rewritten in place — a crash or full
     disk mid-write must leave the previous file intact, not a truncated one.
@@ -133,8 +136,9 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+            if wait_until_on_disk:
+                f.flush()
+                os.fsync(f.fileno())
         try:
             mode = os.stat(real).st_mode & 0o7777
         except OSError:

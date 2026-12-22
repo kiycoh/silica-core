@@ -1763,7 +1763,7 @@ def _store_sections(rel: str, key: list, text: str, secs: list[tuple[int, str, C
         # pages, 7.8M characters) where level 6 is 2.4 MB at five times the
         # time to write, 0.10 s against 0.54 s (2026-11-28)
         raw = orjson.dumps({"key": key, "secs": [[off, len(part), title, tf] for off, part, tf, _dl, title in secs]})
-        _paths.atomic_write_bytes(_sections_file(rel), zlib.compress(raw, 1, wbits=31))
+        _paths.atomic_write_bytes(_sections_file(rel), zlib.compress(raw, 1, wbits=31), wait_until_on_disk=False)
     except (OSError, TypeError):
         # A folder that cannot hold it (read-only, full, removed by a rebuild
         # in another process) or a string JSON cannot encode (a path with
