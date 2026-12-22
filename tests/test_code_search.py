@@ -295,3 +295,16 @@ def test_the_words_of_a_path_are_no_part_of_the_text_served(root, tmp_path):
     hits = root.search("invoice rows")["hits"]
     assert {h["section"] for h in hits} == {"add", "sub"}
     assert hits[0]["window"].strip() in ("def add(rows):\n    return sum(rows)", "def sub(rows):\n    pass")
+
+
+def test_code_is_reordered_only_among_the_places_code_holds(root, tmp_path):
+    """Else a definition the question names would push every note down: with
+    notes and code in one folder a note was first for 0.34 of the questions
+    it answers, against 0.81."""
+    (tmp_path / "guide.md").write_text("# Guide\n\n## Retry policy\n\nretry policy backoff retryPolicy retry policy\n")
+    (tmp_path / "calls.py").write_text("def go():\n    # retry policy backoff\n    retryPolicy(); retryPolicy(); retryPolicy()\n")
+    (tmp_path / "policy.py").write_text("def retryPolicy():\n    wait = 1\n    total = 2\n    limit = 3\n    return wait, total, limit\n")
+    root.build_index()
+    paths = [h["path"] for h in root.search("retryPolicy backoff retry policy")["hits"]]
+    assert paths[0] == "guide.md"
+    assert paths.index("policy.py") < paths.index("calls.py")

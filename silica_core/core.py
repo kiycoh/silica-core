@@ -29,6 +29,7 @@ from pydantic import Field
 from silica_core import properties
 from silica_core.config import CONFIG
 from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
+from silica_core.kernel.code.codeorder import ordered as _code_ordered
 from silica_core.kernel.code.codeunits import outline as _code_outline
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
@@ -2118,6 +2119,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
                 per_group[gi].append((bm25(tf, dl, mg), key))
     if not fuse:
         order = sorted(scored, key=lambda key: (-scored[key][0], key[0], key[1]))
+        fused_secs = _rrf([order])
     else:
         sec_lists: list[list[Any]] = [[key for _s, key in sorted(g, key=lambda x: (-x[0], x[1]))] for g in per_group]
         if hybrid:
@@ -2125,6 +2127,11 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
                                                         key=lambda kv: (-kv[1], kv[0]))])
         fused_secs = _rrf(sec_lists)
         order = sorted(fused_secs, key=lambda key: (-fused_secs[key], key[0], key[1]))
+    # Code changes places with code alone: ordered with the notes, a note was
+    # first for 0.34 of the questions it answers, against 0.81 (2026-12-22)
+    code = {key: fused_secs[key] for key in order if _is_code(key[0])}
+    in_order = iter(_code_ordered(code, {key: scored[key][3] for key in code}, groups))
+    order = [next(in_order) if key in code else key for key in order]
     from silica_core import rerank
     rerank_leg: dict[str, Any] | None = None  # off, the reply has no `rerank` key: byte for byte the one before the pass
     rerank_scores: dict[tuple[str, int], float] = {}
