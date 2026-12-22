@@ -1778,7 +1778,7 @@ def silica_search(
     query: Annotated[str, Field(description="Concise question or description of the concept or behavior to find; preserve known names and identifiers")],
     folder: Annotated[str, Field(description="Only documents under this root-relative folder")] = "",
     k: Annotated[int, Field(description="Max hits")] = 5,
-    per_doc: Annotated[int, Field(description="Max sections per document")] = 2,
+    per_doc: Annotated[int | None, Field(description="Max sections per document; left out, 2, and for a PDF half of `k`")] = None,
     width: Annotated[int, Field(description="Characters in each hit's window")] = 600,
     queries: Annotated[list[str] | None, Field(description="More query groups, each ranked on its own and fused with `query` by rank: the concept in one, its identifiers in another")] = None,
     exclude: Annotated[list[str] | None, Field(description="Paths already read: their documents leave the ranking, so the hits are the next best and `unseen` counts what is left")] = None,
@@ -1808,7 +1808,7 @@ def silica_search(
     return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop)
 
 
-def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, width: int = 600,
+def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = None, width: int = 600,
                 queries: list[str] | None = None, exclude: list[str] | None = None,
                 within: list[str] | None = None, prop: list[str] | None = None) -> dict:
     """`silica_search` with an allow-list. Kept apart so the MCP tool's
@@ -1857,7 +1857,7 @@ def _both(passing: frozenset[str], permitted: Callable[[str], bool]) -> Callable
     return lambda key: key in passing and permitted(key)
 
 
-def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: list[str] | None,
+def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, queries: list[str] | None,
             live: dict[str, float], unextracted: list[str], refused: dict[str, str], exclude: list[str] | None,
             within: list[str] | None, passing: frozenset[str] | None) -> dict:
     """`passing`, the notes a filter by property lets through, narrows what
@@ -2127,7 +2127,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
                     copies.setdefault(taken[dl][fingerprint], []).append({"path": path, "section": title})
                 continue
         doc = sources.get(path, path)  # two parts of one book are two sections of one document
-        if seen.get(doc, 0) >= per_doc:
+        if seen.get(doc, 0) >= (_sections_shown(path, k) if per_doc is None else per_doc):
             not_copies.add(path)
             if not _is_code(path):
                 held_back.setdefault(lengths[key], set()).add(_fingerprint(part))
@@ -2196,6 +2196,15 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             **({"rerank": rerank_leg} if rerank_leg else {}),
             # the counts (notes, pending, stale paths) are the whole root's
             "index": {"state": state["state"]} if scoped else state}
+
+
+def _sections_shown(path: str, k: int) -> int:
+    """How many sections of one document `k` hits hold when the caller does
+    not say. A long PDF answers over several pages: at half of `k` page
+    nDCG@10 went from 0.486 to 0.578 on 498 questions over 29 PDFs, and with
+    no limit a question about two documents lost one of them (2026-12-22).
+    Notes and code were not measured and stay at two."""
+    return max(2, math.ceil(k / 2)) if path.lower().endswith(".pdf") else 2
 
 
 _SAME_TEXT_NAMED = 5

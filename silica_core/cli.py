@@ -110,7 +110,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("query")
     s.add_argument("--folder", default="")
     s.add_argument("-k", type=int, default=5)
-    s.add_argument("--per-doc", type=int, default=2)
+    s.add_argument("--per-doc", type=int, help="max sections per document (default 2, and half of -k for a PDF)")
     s.add_argument("--width", type=int, default=600)
     s.add_argument("--exclude", action="append", default=[], metavar="PATH",
                    help="a path already read; its document leaves the ranking (repeatable)")

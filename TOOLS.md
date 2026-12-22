@@ -131,7 +131,7 @@ the original as `source`. A PDF the index has not read yet is `changed`, not
 
 ## 2. `silica_search` — ranked passages with an honest zero
 
-`silica_search(query, folder="", k=5, per_doc=2, width=600, queries=[], exclude=[], prop=[])`
+`silica_search(query, folder="", k=5, per_doc=None, width=600, queries=[], exclude=[], prop=[])`
 
 For a question that names no identifier, this comes before any grep (a
 Grep tool, or grep or rg in a shell), Glob or Read; grep is for an exact string or a symbol name already known (the
@@ -140,7 +140,8 @@ writes; measured 2026-09-10, with a prompt hook that carried the same ask
 then and ships no more, it took Sonnet from 0 to 17 searches in 20
 questions). Ranking, in order: BM25 over whole documents; BM25 over
 heading-delimited sections inside the top documents; at most `per_doc`
-sections per document; for each hit, the `width`-character window densest
+sections per document (left out: two, and for a PDF half of `k` rounded up,
+since a long report answers over several pages); for each hit, the `width`-character window densest
 in idf-weighted query terms, with its line number. In a source tree
 (`sources` in vault.yaml; a git repository by default; `SILICA_INDEX_CODE`
 overrides) a source file is indexed one unit per function, method, class or

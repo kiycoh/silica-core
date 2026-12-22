@@ -203,7 +203,7 @@ class Engine:
             self._write_state()
 
     def search(self, query: str, *, within: list[str] | None = None, folder: str = "", k: int = 5,
-               per_doc: int = 2, width: int = 600, queries: list[str] | None = None,
+               per_doc: int | None = None, width: int = 600, queries: list[str] | None = None,
                exclude: list[str] | None = None, prop: list[str] | None = None) -> dict:
         with self._entered(within) as within:
             return core._run_search(query, folder, k, per_doc, width, queries, exclude, within, prop)
