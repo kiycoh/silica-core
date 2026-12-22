@@ -149,6 +149,48 @@ def test_the_reranker_reads_what_per_doc_would_leave_out(root, monkeypatch, tmp_
     assert down == _paths_of(root.search("retry")) and by_words, "a reranker that is down changes nothing"
 
 
+def test_vectors_replaced_in_the_middle_of_a_search_do_not_break_it(root, monkeypatch):
+    """Another process may write them between their ranking and the look at their names."""
+    from silica_core import embeddings
+    expected = _paths_of(root.search("retry"))
+    meta, rows = embeddings.load()
+    ranked = embeddings.section_cosines
+
+    def rank(query, live):
+        got = ranked(query, live)
+        monkeypatch.setattr(embeddings, "load", lambda: ({**meta, "docs": {}}, rows))
+        return got
+
+    monkeypatch.setattr(embeddings, "section_cosines", rank)
+    assert _paths_of(root.search("retry")) == expected
+
+
+def test_a_file_of_code_named_as_the_folder_is_out_of_every_leg_alike(root):
+    """The index holds its units, not the file: words, vectors and counts must agree on it."""
+    reply = root.search("retry", folder="quiet.py")
+    assert reply["hits"] == [] and reply["documents"] == []
+    assert reply["scope"]["docs"] == 0 and reply["dense"]["docs"] == 0
+
+
+def test_the_scope_counts_the_store_that_was_searched_not_its_stamps(root, tmp_path):
+    """Another process builds for another version: the stamps are void, the store still answers."""
+    import json
+    from silica_core.kernel.recall import paths
+    stamps = tmp_path / ".idx" / "stamps.json"
+    held = json.loads(stamps.read_text(encoding="utf-8"))
+    stamps.write_text(json.dumps({**held, "tokenizer": held["tokenizer"] - 1}), encoding="utf-8")
+    with paths.index_lock(stamps.parent / "build", 5):
+        reply = root.search("retry")
+    assert len(reply["hits"]) == 3 and reply["scope"]["docs"] == 3
+
+
+def test_the_vectors_ranking_still_names_documents_and_sections(root):
+    from silica_core import embeddings
+    documents, sections = embeddings.rank("retry", root._notes())
+    assert [path for path, _cosine in documents] == ["guide.md", "loud.py", "quiet.py"]
+    assert {path for path, _offset in sections} == {"guide.md", "loud.py", "quiet.py"}
+
+
 def test_words_alone_never_ask_for_the_table(root, monkeypatch):
     from silica_core.config import CONFIG
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import itertools
 import math
+import operator
 import os
 import re
 import shutil
@@ -102,8 +104,10 @@ def _rrf(rankings: list[list[Any]], k: int = 60) -> dict[Any, float]:
     """Reciprocal-rank fusion (Cormack 2009, k=60): one score per key over
     several rankings, each best first. Rank is what fuses; the raw scores
     stay what they were, in the reply."""
-    fused: dict[Any, float] = {}
-    for ranking in rankings:
+    if len(rankings) == 2:  # a sum of two is the same either way, so the long one, the vectors', is not added up key by key
+        rankings = sorted(rankings, key=len, reverse=True)
+    fused: dict[Any, float] = dict(zip(rankings[0], (1.0 / (k + rank) for rank in itertools.count(1)))) if rankings else {}
+    for ranking in rankings[1:]:
         for rank, key in enumerate(ranking):
             fused[key] = fused.get(key, 0.0) + 1.0 / (k + rank + 1)
     return fused
@@ -160,6 +164,22 @@ def _pinned_engine(pin: _Pin):
 def _index_name() -> str:
     pin = getattr(_ENGINE_PIN, "pin", None)
     return INDEX if pin is None else pin.index_name
+
+
+_UNIT_NAMES: tuple[dict, bool, dict[tuple[str, int], str]] | None = None
+
+
+def _unit_names(is_code: Callable[[str], bool]) -> dict[tuple[str, int], str]:
+    """The index's name of every unit of code that has a vector, `path#offset`,
+    kept while the vectors on disk are the same."""
+    global _UNIT_NAMES
+    from silica_core import embeddings
+    vectors = (embeddings.load() or ({},))[0]
+    kept, lane = _UNIT_NAMES, is_code("a.py")
+    if kept is None or kept[0] is not vectors or kept[1] != lane:
+        kept = _UNIT_NAMES = (vectors, lane, {(rel, off): f"{rel}#{off}" for rel, d in vectors.get("docs", {}).items()
+                                              if is_code(rel) for off in d["offsets"]})
+    return kept[2]
 
 
 def _is_code(rel: str) -> bool:
@@ -1959,7 +1979,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # ingress controller nginx annotations" read coverage 1.0 on "annotations".
     idf_absent = math.log(1 + (len(store) + 0.5) / 0.5)
     mass = (sum(known.values()) + idf_absent * len(absent)) or 1.0
-    rankings = [[d for d in store.bm25(q) if _paths.in_folder(d[0], scope)] for q in groups]
+    rankings = [[d for d in store.bm25(q) if not scope or _paths.in_folder(d[0], scope)] for q in groups]
     # What the search could see: a relevant document among the unconverted or
     # the failed never ranks, and a term the corpus holds may still be absent
     # from the folder. `in_folder` with an empty folder is the whole root.
@@ -1987,11 +2007,13 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # `silica_files(status=...)` and `unreadable()` name them.
     absent_in_scope = sorted(t for t in known
                              if not any(_paths.in_folder(p, scope) for p in store.paths_with(t)))
-    dense_docs: list[tuple[str, float]] = []
+    dense: dict[str, float] = {}  # a note's best section cosine, a code unit's own
+    dense_order: list[str] = []
+    units_ranked: set[str] = set()  # by the vectors: names known to be units of code
     dense_secs: dict[tuple[str, int], float] = {}
     if hybrid:
         try:
-            dense_docs, dense_secs = embeddings.rank(query, live)
+            dense_secs = embeddings.section_cosines(query, live)
         except Exception as e:  # the endpoint is the extension's business: the reply says so, the search stays lexical
             leg, hybrid = {"state": "failed", "hint": f"embeddings failed: {e}"}, False
         else:
@@ -2003,14 +2025,18 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
                 dense_secs = {key: c for key, c in dense_secs.items() if allowed(key[0])}
             # the dense ranking at the store's granularity: a note by its best
             # section, a code file unit by unit, so the fusion ranks like keys
-            best: dict[str, float] = {}
-            covered: set[str] = set()
-            for (r, o), c in dense_secs.items():
-                dk = f"{r}#{o}" if is_code(r) else r
-                if c > best.get(dk, -2.0) and (not scope or _paths.in_folder(dk, scope)):
-                    best[dk] = c
-                    covered.add(r)
-            dense_docs = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+            names = _unit_names(is_code)
+            in_scope = dense_secs if not scope else {
+                (r, o): c for (r, o), c in dense_secs.items()
+                if _paths.in_folder(names.get((r, o)) or (f"{r}#{o}" if is_code(r) else r), scope)}
+            covered = set(map(operator.itemgetter(0), in_scope))
+            coded = {r for r in covered if is_code(r)}
+            dense = {names.get(key) or f"{key[0]}#{key[1]}": c for key, c in in_scope.items() if key[0] in coded}
+            units_ranked = set(dense)
+            for (r, _o), c in in_scope.items() if len(coded) < len(covered) else ():
+                if r not in coded and c > dense.get(r, -2.0):
+                    dense[r] = c
+            dense_order = sorted(sorted(dense), key=dense.__getitem__, reverse=True)  # a tie falls to the path
             leg["docs"] = len(covered)
     fuse = hybrid or len(groups) > 1
     # A note that is a part of a file counts as that file wherever the search
@@ -2022,28 +2048,30 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     sources: dict[str, str] = meta.get("sources", {})
     # one ranking per group, plus the dense one: the fused order is by rank; a
     # note or unit keeps its best raw score and the union of its terms
-    lex: dict[str, tuple[float, set]] = {}
-    for ranking in rankings:
+    lex: dict[str, tuple[float, set]] = {p: (sc, m) for p, sc, m in rankings[0]}
+    for ranking in rankings[1:]:
         for p, sc, m in ranking:
             sc0, m0 = lex.get(p, (0.0, set()))
             lex[p] = (max(sc0, sc), m0 | m)
     lists: list[list[str]] = [[p for p, _s, _m in ranking] for ranking in rankings]
     if hybrid:
-        lists.append([p for p, _c in dense_docs])
+        lists.append(dense_order)
     members: dict[str, dict[str, None]] = {}  # source -> its ranked notes or units, as an ordered set
-    for ranked in lists:
-        for p in ranked:
-            members.setdefault(sources.get(p, p), {})[p] = None
+    if sources or exclude:  # else each is its own source, and only the pooled ones are asked for
+        for ranked in lists:
+            for p in ranked:
+                members.setdefault(sources.get(p, p), {})[p] = None
     # a source takes its best member's rank in each list before the fusion, so
     # a book's best words and its best vector may come from different parts
-    by_source = [list(dict.fromkeys(sources.get(p, p) for p in ranked)) for ranked in lists]
+    by_source = [list(dict.fromkeys(sources.get(p, p) for p in ranked)) for ranked in lists] if sources else lists
     if not fuse:
         ranked_sources = by_source[0]
     else:
         fused = _rrf(by_source)
         # an exact tie falls to the smallest note's path, as 0.13.0 broke it by
         # the note's own: by the source key a converted note sorted as its PDF
-        ranked_sources = sorted(fused, key=lambda s: (-fused[s], min(members[s])))
+        by_name = sorted(fused, key=lambda s: min(members[s])) if sources else sorted(fused)
+        ranked_sources = sorted(by_name, key=fused.__getitem__, reverse=True)
     # What the caller already read leaves the ranking before the cut, so the
     # pool and the hits are the next best rather than the same five again;
     # a path that names nothing ranked is no error, it simply removes nothing.
@@ -2072,12 +2100,16 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # One file can hold every place of code too, a file named in the question
     # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
     # they go on until they span `k` files
+    candidates = sum(map(len, members.values())) if sources or exclude else len(ranked_sources)
     pooled: list[str] = []
     files: set[str] = set()  # of the pooled units
     code_places, note_places = max(5 * k, 10), _pool(k)
     for s in ranked_sources:
-        if code_places <= 0 and note_places <= 0 and len(files) >= k:
-            break
+        if code_places <= 0 and len(files) >= k:
+            if note_places <= 0:
+                break
+            if s in units_ranked:  # the last note may be behind 30,000 of them
+                continue
         rel = _split_key(s)[0]
         if not is_code(rel):
             if note_places > 0:
@@ -2087,10 +2119,11 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             pooled.append(s)
             files.add(rel)
             code_places -= 1
+    if not (sources or exclude):
+        members = {s: {s: None} for s in pooled}
     # a pooled source scores as its best note and matches every term any of its notes does
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
             set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]
-    dense = dict(dense_docs)  # a document's best section cosine, for `documents`
     text_all = " ".join(groups)
     weights = store.query_idf(_query_terms(text_all))
     secs: list[tuple[str, int, str, Counter, int, str]] = []
@@ -2268,7 +2301,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
                           if i < k or any(_split_key(p)[0] in versions for p in members[s])],
             # notes, not sources: what matched at all, and what a call with
             # `exclude` can still page through, parts of a shown book included
-            "candidates": sum(len(ms) for ms in members.values()),
+            "candidates": candidates,
             # only what matched a word: the vectors rank every other section too, and none of those reaches the bar
             **_unseen([(p, *found) for p, found in lex.items() if p not in unshowable and p not in excluded_keys],
                       hits, known, mass, copied - not_copies),
@@ -2408,7 +2441,7 @@ def _unseen(docs: list, hits: list[dict], known: dict[str, float], mass: float,
     cov: dict[str, float] = {}
     for p, _sc, m in docs:
         rel = _split_key(p)[0]
-        c = sum(known[t] for t in m) / mass
+        c = sum(map(known.__getitem__, m)) / mass
         if c > cov.get(rel, -1.0):
             cov[rel] = c
     shown = {h["path"] for h in hits}

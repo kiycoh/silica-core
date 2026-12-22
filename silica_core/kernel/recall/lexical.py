@@ -307,19 +307,23 @@ class LexicalStore(DiskSynced):
         n = len(self._docs)
         if not n:
             return []
-        avgdl = sum(self._len.values()) / n
+        lens = self._len
+        avgdl = sum(lens.values()) / n
         score: dict[str, float] = {}
         matched: dict[str, set[str]] = {}
         for term, w in self.idf(set(_tokens(query))).items():
             if w is None:
                 continue
             for path, f in self._postings.get(term, {}).items():
-                dl = self._len[path] or 1
+                dl = lens[path] or 1
                 score[path] = score.get(path, 0.0) + w * (f * (_BM25_K1 + 1)) / (
                     f + _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl))
-                matched.setdefault(path, set()).add(term)
-        ranked = sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))
-        return [(p, sc, matched[p]) for p, sc in ranked]
+                if path in matched:
+                    matched[path].add(term)
+                else:
+                    matched[path] = {term}
+        ranked = sorted(sorted(score), key=score.__getitem__, reverse=True)  # a tie falls to the path
+        return [(p, score[p], matched[p]) for p in ranked]
 
     def within(self, allowed: Callable[[str], bool]) -> "ScopedStore":
         """A read-only view whose statistics count only the keys `allowed` accepts."""

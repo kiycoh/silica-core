@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import itertools
 import math
 import mmap
 import os
@@ -782,15 +781,30 @@ def _scores(rows: _Rows, q: array) -> list[float]:
     return list((out * np.frombuffer(rows.scales, dtype=np.float32)).tolist())
 
 
-def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], dict[tuple[str, int], float]]:
-    """Documents best first by their best section's cosine, and every section's
-    cosine keyed (rel, offset), a PDF's page (rel, its number). A document
-    whose file changed since it was embedded (`live` mtime differs) is left out:
-    its vectors describe text that is no longer there. ([], {}) when nothing is
-    embedded."""
+_KEYS: tuple[dict, list[tuple[str, int]], list[int] | None] | None = None
+
+
+def _section_keys(meta: dict) -> tuple[list[tuple[str, int]], list[int] | None]:
+    """Every section's key in the map's order, and its row, None when that is
+    the rows' own order. Kept while the map is the one `load` keeps: made anew
+    at each search they were a tenth of its time on 39,000 functions."""
+    global _KEYS
+    kept = _KEYS
+    if kept is None or kept[0] is not meta:
+        keys = [(rel, off) for rel, d in meta["docs"].items() for off in d["offsets"]]
+        at = [d["row"] + i for d in meta["docs"].values() for i in range(len(d["offsets"]))]
+        kept = _KEYS = (meta, keys, None if at == list(range(meta["rows"])) else at)
+    return kept[1], kept[2]
+
+
+def section_cosines(query: str, live: dict[str, float]) -> dict[tuple[str, int], float]:
+    """Every section's cosine keyed (rel, offset), a PDF's page (rel, its
+    number). A document whose file changed since it was embedded (`live` mtime
+    differs) is left out: its vectors describe text that is no longer there.
+    {} when nothing is embedded."""
     loaded = load()
     if loaded is None:
-        return [], {}
+        return {}
     meta, rows = loaded
     vec = embed_texts([CONFIG.embedding_query_prefix + query])[0]
     if vec is None:
@@ -799,13 +813,17 @@ def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], d
     if len(q) != meta["dim"]:
         raise RuntimeError(f"the endpoint answered {len(q)} dimensions, the store holds {meta['dim']}: run `silica-core index --embed --rebuild`")
     scores = _scores(rows, q)
+    keys, at = _section_keys(meta)
+    sections = dict(zip(keys, scores if at is None else map(scores.__getitem__, at)))
+    if stale := {rel for rel, d in meta["docs"].items() if live.get(rel) != d["mtime"]}:
+        sections = {key: s for key, s in sections.items() if key[0] not in stale}
+    return sections
+
+
+def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], dict[tuple[str, int], float]]:
+    """Documents best first by their best section's cosine, and every section's."""
+    sections = section_cosines(query, live)
     best: dict[str, float] = {}
-    sections: dict[tuple[str, int], float] = {}
-    for rel, d in meta["docs"].items():
-        if live.get(rel) != d["mtime"]:
-            continue
-        if offsets := d["offsets"]:
-            its_scores = scores[d["row"]:d["row"] + len(offsets)]
-            sections.update(zip(zip(itertools.repeat(rel), offsets), its_scores))
-            best[rel] = max(its_scores)
+    for (rel, _off), cosine in sections.items():
+        best[rel] = max(cosine, best.get(rel, cosine))
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0])), sections
