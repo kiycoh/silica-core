@@ -722,6 +722,29 @@ def _load_meta() -> dict:
     return meta
 
 
+_KEPT_STAMPS: tuple[tuple, dict] | None = None
+
+
+def _kept_meta() -> dict:
+    """`_load_meta()` for a caller that changes nothing in it: read again only
+    once the file is another. Three reads of 2.7 MB were 18 ms of a search's
+    161 in laravel-framework (2026-12-22)."""
+    global _KEPT_STAMPS
+    path = _meta_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return _load_meta()
+    # A build replaces the file, so another one has another inode, however coarse the disk's clock
+    which = (str(path), st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
+    kept = _KEPT_STAMPS  # read once: another thread may put another root's here meanwhile
+    if kept is None or kept[0] != which:
+        kept = (which, _load_meta())
+        if kept[1].get("built_at"):  # never built, or a reading that failed, which the next one may not
+            _KEPT_STAMPS = kept
+    return kept[1]
+
+
 _RECUT = -1.0
 
 
@@ -962,7 +985,7 @@ def _unread_rows(scope: str, unextracted: list[str], refused: dict[str, str],
     failed = {**_failures(), **refused}
     rows = [{"path": p, "status": "failed", "reason": failed[p]}
             for p in sorted(failed) if visible(p)]
-    skipped = _load_meta().get("no_text", {})
+    skipped = _kept_meta().get("no_text", {})
     unconverted = [(p, skipped[p].get("reason") or "no text layer") for p in skipped if p not in failed]
     # a PDF is here only when its sidecar is outside an allow-list: its reason is its own text layer's
     # `skipped` first: an index built before a sidecar appeared outside the list already names the PDF
@@ -992,7 +1015,7 @@ def index_state(meta: dict | None = None, live: dict[str, float] | None = None) 
     built. `pending` counts what the index has not caught up with: documents
     changed or new since their stamp, and stamped documents gone from disk.
     `live` is `_notes()` when the caller already walked."""
-    meta = meta or _load_meta()
+    meta = meta or _kept_meta()
     if not _paths.index_file(_index_name()).is_file() or not meta.get("built_at"):
         return {"state": "cold", "docs": 0, "built_at": None}
     live = _notes() if live is None else live
@@ -1968,6 +1991,20 @@ def _both(passing: frozenset[str], permitted: Callable[[str], bool]) -> Callable
     return lambda key: key in passing and permitted(key)
 
 
+_KEPT_DOCUMENTS: tuple[LexicalStore, int, set[str]] | None = None
+
+
+def _documents_of(store: LexicalStore) -> set[str]:
+    """The files the whole index holds something of, counted again only once it
+    changed: from 39,000 units it was 15 ms of every search (2026-12-22)."""
+    global _KEPT_DOCUMENTS
+    kept = _KEPT_DOCUMENTS
+    if kept is None or kept[0] is not store or kept[1] != store.changes:
+        changes = store.changes  # before the count: a change during it is counted at the next
+        kept = _KEPT_DOCUMENTS = (store, changes, {_split_key(p)[0] for p in store.paths()})
+    return kept[2]
+
+
 def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, queries: list[str] | None,
             live: dict[str, float], unextracted: list[str], refused: dict[str, str], exclude: list[str] | None,
             within: list[str] | None, passing: frozenset[str] | None) -> dict:
@@ -2010,7 +2047,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     if changed := embeddings.changed_model():
         leg["hint"] = f"{leg['hint']}; {changed}" if "hint" in leg else changed
     hybrid = leg["state"] == "ready"
-    meta = _load_meta()
+    meta = _kept_meta()
     state = index_state(meta, live=live)
     # A note stamped without its source read (an index from before ADR-0181,
     # or a 0.13.0 process sharing this folder indexed it): a refresh with
@@ -2025,7 +2062,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             or _to_recut(meta, live)):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
-        meta = _load_meta()
+        meta = _kept_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
     unit_allowed = _admission(within, units=True)
     if passing is not None:  # a set, and no realpath of its own: its paths come from the walk the list admitted
@@ -2054,7 +2091,8 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
     unread = [r for r in _unread_rows(scope, unextracted, refused, allowed) if passing is None or r["path"] in passing]
-    docs = {_split_key(p)[0] for p in store.paths() if not scope or _paths.in_folder(p, scope)}
+    docs = _documents_of(store) if isinstance(store, LexicalStore) and not scope else {
+        _split_key(p)[0] for p in store.paths() if not scope or _paths.in_folder(p, scope)}
     # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
     partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}
     visible = {
