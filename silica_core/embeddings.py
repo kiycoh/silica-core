@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import itertools
 import math
 import mmap
 import os
@@ -795,9 +796,8 @@ def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], d
     for rel, d in meta["docs"].items():
         if live.get(rel) != d["mtime"]:
             continue
-        for i, off in enumerate(d["offsets"]):
-            s = scores[d["row"] + i]
-            sections[(rel, off)] = s
-            if s > best.get(rel, -2.0):
-                best[rel] = s
+        if offsets := d["offsets"]:
+            its_scores = scores[d["row"]:d["row"] + len(offsets)]
+            sections.update(zip(zip(itertools.repeat(rel), offsets), its_scores))
+            best[rel] = max(its_scores)
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0])), sections

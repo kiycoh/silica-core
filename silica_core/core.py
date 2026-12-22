@@ -1941,6 +1941,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # so none of them can reach a document outside the list by a missed rename.
     store: LexicalStore | ScopedStore = (
         get_store(_index_name()) if unit_allowed is None else get_store(_index_name()).within(unit_allowed))
+    is_code = functools.cache(_is_code)  # asked of every unit ranked: 35,000 of them in 2,900 files
     group_terms = [set(_tokens(q)) for q in groups]
     idf = store.idf(set().union(*group_terms))
     known = {t: v for t, v in idf.items() if v is not None}
@@ -1959,7 +1960,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
     unread = [r for r in _unread_rows(scope, unextracted, refused, allowed) if passing is None or r["path"] in passing]
-    docs = {_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}
+    docs = {_split_key(p)[0] for p in store.paths() if not scope or _paths.in_folder(p, scope)}
     # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
     partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}
     visible = {
@@ -1996,12 +1997,14 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             # the dense ranking at the store's granularity: a note by its best
             # section, a code file unit by unit, so the fusion ranks like keys
             best: dict[str, float] = {}
+            covered: set[str] = set()
             for (r, o), c in dense_secs.items():
-                dk = f"{r}#{o}" if _is_code(r) else r
-                if c > best.get(dk, -2.0) and _paths.in_folder(dk, scope):
+                dk = f"{r}#{o}" if is_code(r) else r
+                if c > best.get(dk, -2.0) and (not scope or _paths.in_folder(dk, scope)):
                     best[dk] = c
+                    covered.add(r)
             dense_docs = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
-            leg["docs"] = len({_split_key(dk)[0] for dk in best})
+            leg["docs"] = len(covered)
     fuse = hybrid or len(groups) > 1
     # A note that is a part of a file counts as that file wherever the search
     # says "document": the ranking, the pool and the per-document limit
@@ -2069,7 +2072,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
         if code_places <= 0 and note_places <= 0 and len(files) >= k:
             break
         rel = _split_key(s)[0]
-        if not _is_code(rel):
+        if not is_code(rel):
             if note_places > 0:
                 pooled.append(s)
             note_places -= 1
@@ -2240,6 +2243,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
         hits[i]["same_text"] = named[:_SAME_TEXT_NAMED]
         if len(named) > _SAME_TEXT_NAMED:  # a section every note has from one template would fill the reply
             hits[i]["same_text_count"] = len(named)
+    excluded_keys = set(left)
     return {"root": str(_root()), "query": query, **({"queries": groups[1:]} if len(groups) > 1 else {}),
             "hits": hits,
             # the first k of the ranking plus any document a hit came from lower
@@ -2254,7 +2258,8 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             # notes, not sources: what matched at all, and what a call with
             # `exclude` can still page through, parts of a shown book included
             "candidates": sum(len(ms) for ms in members.values()),
-            **_unseen([(p, *lex.get(p, (0.0, set()))) for ms in members.values() for p in ms if p not in unshowable],
+            # only what matched a word: the vectors rank every other section too, and none of those reaches the bar
+            **_unseen([(p, *found) for p, found in lex.items() if p not in unshowable and p not in excluded_keys],
                       hits, known, mass, copied - not_copies),
             **({"excluded": len(gone)} if exclude else {}),
             "terms_absent": absent,
