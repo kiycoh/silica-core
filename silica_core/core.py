@@ -738,7 +738,9 @@ def _kept_meta() -> dict:
     which = (str(path), st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)
     kept = _KEPT_STAMPS  # read once: another thread may put another root's here meanwhile
     if kept is None or kept[0] != which:
-        kept = _KEPT_STAMPS = (which, _load_meta())
+        kept = (which, _load_meta())
+        if kept[1].get("built_at"):  # never built, or a reading that failed, which the next one may not
+            _KEPT_STAMPS = kept
     return kept[1]
 
 

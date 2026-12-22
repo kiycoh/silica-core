@@ -237,3 +237,18 @@ def test_what_is_kept_is_one_roots_however_many_are_searched(tmp_path, monkeypat
         monkeypatch.setattr(CONFIG, "vault_path", str(folder))
         assert core.search("door")["scope"]["docs"] == 1
         assert list(core._KEPT_STAMPS[1]["stamps"]) == [f"a{i}.md"] and core._KEPT_DOCUMENTS[2] == {f"a{i}.md"}
+
+
+def test_a_reading_that_failed_once_is_not_what_is_kept(root, monkeypatch):
+    """Too many open files for a moment: the index reads as never built, and must not go on so."""
+    os.utime(core._meta_path())  # another file to whoever keeps it: it is read now
+    real = Path.read_bytes
+
+    def refused(self):
+        if self.name == "stamps.json":
+            raise OSError(24, "Too many open files")
+        return real(self)
+    with monkeypatch.context() as crowded:
+        crowded.setattr(Path, "read_bytes", refused)
+        assert core.index_state()["state"] == "cold"
+    assert core.index_state()["state"] == "ready"
