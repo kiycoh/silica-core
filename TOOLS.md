@@ -401,8 +401,8 @@ the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
 run while the search stayed lexical. With `"code_words"` it ran, but the
 table of learned word weights that also orders the code could not be had, and
-why: `silica-core index --embed`, or the server's next start, downloads it,
-and a search never does. The states: `off` (no embedder named, or, under
+why: a server that builds vectors downloads it as it starts, as does
+`silica-core index --embed` where an embedding model is named, and a search never does. The states: `off` (no embedder named, or, under
 `--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
 says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval

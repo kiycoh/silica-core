@@ -3,6 +3,8 @@
 
 """The learned weights of the words of code (codewords.py): their arithmetic on
 a table of three pieces, and their vote on the order of a search."""
+import subprocess
+
 import pytest
 
 from silica_core import codewords
@@ -38,16 +40,13 @@ def test_half_a_character_in_a_question_is_no_error(table):
 def test_a_search_never_goes_to_the_network(monkeypatch, tmp_path):
     """It holds the index's lock: with packets dropped it held it for 394 s."""
     hub = pytest.importorskip("huggingface_hub")
-    asked: list[dict] = []
-
-    def download(*_names, **options):
-        asked.append(options)
-        raise OSError("not in the cache")
-
-    monkeypatch.setattr(hub, "hf_hub_download", download)
+    asked: list[tuple] = []
+    # even for files on this disk alone, it asks the hub a list of agents when it is a process's first call (1.30)
+    monkeypatch.setattr(hub, "hf_hub_download", lambda *names, **_options: asked.append(names))
     monkeypatch.setattr(codewords, "_table", REAL_TABLE)
-    assert "not in the cache" in codewords.unavailable()
-    assert [options["local_files_only"] for options in asked] == [True]
+    monkeypatch.setattr(codewords, "_loaded", None)
+    codewords.unavailable()
+    assert asked == []
 
 
 def test_a_table_never_downloaded_is_said_in_the_users_terms(monkeypatch, tmp_path):
@@ -55,7 +54,8 @@ def test_a_table_never_downloaded_is_said_in_the_users_terms(monkeypatch, tmp_pa
     monkeypatch.setattr(codewords, "_table", REAL_TABLE)
     monkeypatch.setattr(codewords, "_loaded", None)
     monkeypatch.setattr(codewords, "_MODEL", "minishlab/never-downloaded")
-    assert codewords.unavailable() == "not downloaded yet: `silica-core index --embed` does it"
+    said = codewords.unavailable()
+    assert said.startswith("not downloaded yet: ") and "server" in said and "`silica-core index --embed`" in said
 
 
 def test_a_fetch_that_hangs_is_left_behind_and_a_later_one_is_used(monkeypatch):
@@ -130,6 +130,25 @@ def test_a_search_without_the_table_says_why_and_goes_on(root, monkeypatch):
     assert reply["dense"]["state"] == "ready" and reply["dense"]["code_words"] == "ConnectError: no network"
 
 
+def test_the_reranker_reads_what_per_doc_would_leave_out(root, monkeypatch, tmp_path):
+    """A file's third function is in its pool: `per_doc` cuts the order the reranker made."""
+    from silica_core import rerank
+    (tmp_path / "many.py").write_text("".join(
+        f"def {name}(retry):\n    return retry, retry, {name}\n\n\n" for name in ("first", "second", "third", "fourth")), encoding="utf-8")
+    for i in range(25):
+        (tmp_path / f"other{i}.py").write_text(f"def other{i}(value):\n    again = value\n    return retry(again), value, again\n", encoding="utf-8")
+    root.build_index(embed=True)
+    monkeypatch.setattr(rerank, "enabled", lambda: True)
+    monkeypatch.setattr(rerank, "refused_host", lambda: None)
+    monkeypatch.setattr(rerank, "scores", lambda _q, docs: [1.0 if "def third" in doc else 0.1 for doc in docs])
+    assert root.search("retry")["hits"][0]["section"] == "third"
+    by_words = _paths_of(root.search("retry"))
+    monkeypatch.setattr(rerank, "scores", lambda _q, docs: 1 / 0)
+    down = _paths_of(root.search("retry"))
+    monkeypatch.setattr(rerank, "enabled", lambda: False)
+    assert down == _paths_of(root.search("retry")) and by_words, "a reranker that is down changes nothing"
+
+
 def test_words_alone_never_ask_for_the_table(root, monkeypatch):
     from silica_core.config import CONFIG
 
@@ -144,13 +163,25 @@ def test_words_alone_never_ask_for_the_table(root, monkeypatch):
 def test_whoever_builds_the_vectors_of_code_fetches_the_table(root, monkeypatch):
     from silica_core import cli, embeddings
     from silica_core.config import CONFIG
+    from silica_core import engine
     from silica_core.engine import Engine, EngineSettings
     fetched: list[int] = []
-    monkeypatch.setattr(codewords, "fetch", lambda: fetched.append(1))
+
+    def fetch():
+        assert not engine._BUILDS, "the build is over: another may start, or the settings change"
+        fetched.append(1)
+
+    monkeypatch.setattr(codewords, "fetch", fetch)
+    monkeypatch.chdir(CONFIG.vault_path)  # the CLI indexes the folder it is run in, with code when it is a repository
+    subprocess.run(["git", "init", "-q"], check=True)
     cli.main(["index", "--embed"])
     assert fetched == [1]
     Engine(CONFIG.vault_path, EngineSettings.from_env()).build_index(embed=True)
     assert fetched == [1, 1]
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: 1 / 0)
+    assert "error" in Engine(CONFIG.vault_path, EngineSettings.from_env()).build_index(embed=True, rebuild=True)
+    cli.main(["index", "--embed", "--rebuild"])
+    assert fetched == [1, 1], "a build that failed says so at once"
     monkeypatch.setattr(CONFIG, "index_code", False)
     embeddings.fetch_code_words()
     assert fetched == [1, 1], "a folder of documents needs none"

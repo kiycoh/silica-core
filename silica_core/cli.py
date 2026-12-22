@@ -238,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.yes or a.json:
             p.error("--yes and --json go with --prune")
         built = core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote)
-        if a.embed:
+        if a.embed and "error" not in built:
             from silica_core import embeddings
             embeddings.fetch_code_words()
         return _emit(built)

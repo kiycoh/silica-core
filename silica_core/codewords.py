@@ -37,10 +37,7 @@ _fetching: threading.Thread | None = None
 FETCH_WAIT_S = 30.0  # with packets dropped the download gave up after 394 s
 
 
-def _files(**options: Any) -> list[str]:
-    from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
-    return [hf_hub_download(_MODEL, name, revision=_REVISION, **options)
-            for name in ("config.json", "model.safetensors", "tokenizer.json")]
+_FILES = ("config.json", "model.safetensors", "tokenizer.json")
 
 
 def _table() -> _Table | str:
@@ -51,10 +48,16 @@ def _table() -> _Table | str:
             import json
             from pathlib import Path
 
+            # not `hf_hub_download`: told to read this disk alone, it still opens a connection
+            from huggingface_hub import try_to_load_from_cache  # type: ignore[import-not-found]
             from safetensors.numpy import load_file  # type: ignore[import-not-found]
             from tokenizers import Tokenizer  # type: ignore[import-not-found]
 
-            config, model, words = _files(local_files_only=True)
+            found = [try_to_load_from_cache(_MODEL, name, revision=_REVISION) for name in _FILES]
+            if not all(isinstance(path, str) for path in found):
+                return ("not downloaded yet: a server with vectors does it as it starts, "
+                        "or `silica-core index --embed` where an embedding model is named")
+            config, model, words = found
             arrays, settings = load_file(model), json.loads(Path(config).read_text(encoding="utf-8"))
             starts, pieces, weights = (arrays[f"embeddings.{name}"].tolist() for name in ("indptr", "indices", "data"))
             tokenizer = Tokenizer.from_file(words)
@@ -63,22 +66,23 @@ def _table() -> _Table | str:
             _loaded = _Table(tokenizer, [dict(zip(pieces[a:b], weights[a:b])) for a, b in zip(starts, starts[1:])],
                              settings["k1"], settings["length_exponent"])
         except Exception as e:  # no extra, never fetched, a file cut short: the search goes on without
-            if type(e).__name__ == "LocalEntryNotFoundError":  # the hub's own words advise its programmers
-                return "not downloaded yet: `silica-core index --embed` does it"
             return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
     return _loaded
 
 
 def _download() -> None:
     try:
-        _files(force_download=True)  # asked only when what is on disk does not load
+        from huggingface_hub import hf_hub_download
+        for name in _FILES:  # forced: asked only when what is on disk does not load
+            hf_hub_download(_MODEL, name, revision=_REVISION, force_download=True)
     except Exception:
         pass  # the next search says why it has no table
 
 
 def fetch() -> None:
     """Download the table where it is missing, waiting `FETCH_WAIT_S` at most:
-    the download goes on behind, and the first search after it ends uses it.
+    the download goes on behind while the process lives (a command that ends
+    there drops it), and the first search after it ends uses it.
     Tried once a process: a host with no network builds at every change."""
     global _fetching
     if _fetching is None and unavailable():

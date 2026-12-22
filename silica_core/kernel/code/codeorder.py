@@ -22,7 +22,7 @@ _IDENTIFIER = re.compile(r"\b(?=\w*(?:[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]))\w+
 _BESIDE_THE_CODE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|specs?|testing|_?examples?|benchmarks?|fixtures|legacy|_?compat|docs?_src|Tests?)/"
     r"|(?:^|/)(?:test_[^/]*|[^/]*(?:_test|_spec|\.test|\.spec|Tests?))\.[A-Za-z]+$"
-    r"|(?:Spec|Suite)\.(?:scala|kt|swift|groovy)$")
+    r"|(?:Spec|Suite)\.(?:scala|groovy)$")  # in Kotlin and Swift a CipherSuite is no test
 _ASKED_FOR = re.compile(r"\b(?:test(?:s|ed|ing)?|specs?|examples?|benchmarks?|fixtures?)\b", re.IGNORECASE)
 
 
@@ -51,7 +51,8 @@ def ordered(scores: dict[Key, float], titles: dict[Key, str], questions: list[st
     for path, key in best_of.items():
         out[key] += 0.3 * top * total[path] / most
     top = max(out.values())
-    names = set().union(*map(_names, questions))
+    ranked_files = {path.rsplit("/", 1)[-1] for path in best_of}
+    names = set().union(*(_names(question) for question in questions if question.strip() not in ranked_files))
     files = {name.replace("_", "").lower() for name in names}
     asked_for = any(map(_ASKED_FOR.search, questions))
     for key in out:

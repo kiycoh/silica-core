@@ -252,10 +252,10 @@ class Engine:
         with self._entered(building=True):
             built = core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
                                      progress=progress)
-            if embed:
-                from silica_core import embeddings
-                embeddings.fetch_code_words()
-            return built
+        if embed and "error" not in built:  # after the build: until it ends no setting can change
+            from silica_core import embeddings
+            embeddings.fetch_code_words()
+        return built
 
     def index_inventory(self) -> dict:
         """What the index holds per file: `stamps` (path -> mtime indexed),

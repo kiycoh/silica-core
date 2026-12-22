@@ -60,6 +60,16 @@ def test_a_file_name_or_a_version_names_no_symbol():
     assert _ordered(units, "v1.2")[0] == "release.py:notes"
 
 
+def test_the_name_of_a_file_that_is_there_names_no_symbol():
+    units = _units("Cargo.toml:package", "ser.rs:toml")
+    assert _ordered(units, "Cargo.toml")[0] == "Cargo.toml:package"
+
+
+def test_a_cipher_suite_is_no_test():
+    units = _units("src/CipherSuite.kt:CipherSuite", "src/Cache.kt:Cache")
+    assert _ordered(units, "which cipher is chosen")[0] == "src/CipherSuite.kt:CipherSuite"
+
+
 def test_a_method_called_as_a_file_ends_is_still_a_method():
     units = _units("calls.py:run", "more.py:walk", "models.py:Response.json")
     assert _ordered(units, "Response.json")[0] == "models.py:Response.json"
@@ -68,7 +78,7 @@ def test_a_method_called_as_a_file_ends_is_still_a_method():
 def test_only_what_tests_are_called_counts_as_a_test():
     for path in ("tls/CipherSuite.go", "ast/TypeSpec.ts"):
         assert _ordered(_units(f"{path}:pick", "src/client.py:send"), "how is it chosen")[0] == f"{path}:pick", path
-    for path in ("Tests/Retry.swift", "Test/Retry.cs", "RetrySpec.kt", "RetrySuite.scala"):
+    for path in ("Tests/Retry.swift", "Test/Retry.cs", "RetrySpec.scala", "RetrySuite.scala"):
         assert _ordered(_units(f"{path}:retry", "src/client.py:send"), "how is it sent")[0] == "src/client.py:send", path
 
 

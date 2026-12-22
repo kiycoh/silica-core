@@ -2166,14 +2166,18 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     ordered_code = _code_ordered(code, {key: scored[key][3] for key in code}, groups)
     places, to_show = set(within_per_doc(list(code))), within_per_doc(ordered_code)
     in_order, shown_code = iter(to_show), set(to_show)
+    every_unit = iter(ordered_code)  # what the reranker reads: `per_doc` cuts the order it makes, not what it is sent
+    to_rerank = [next(every_unit) if key in code else key for key in order]
     order = [next(in_order) if key in code else key for key in order if key in places or key not in code]
     order += [key for key in ordered_code if key not in shown_code]
     from silica_core import rerank
     rerank_leg: dict[str, Any] | None = None  # off, the reply has no `rerank` key: byte for byte the one before the pass
     rerank_scores: dict[tuple[str, int], float] = {}
     if rerank.enabled():
-        order, rerank_leg, rerank_scores = _reranked(query, order, max(k, CONFIG.rerank_pool), scored, text_all,
-                                                     weights)
+        reranked, rerank_leg, rerank_scores = _reranked(query, to_rerank, max(k, CONFIG.rerank_pool), scored, text_all,
+                                                        weights)
+        if rerank_leg["ran"]:
+            order = reranked
     hits: list[dict] = []
     seen: dict[str, int] = {}
     versions: dict[str, str] = {}  # the hash silica_read checks, from the text already in hand
