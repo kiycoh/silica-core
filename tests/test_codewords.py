@@ -55,7 +55,7 @@ def test_a_table_never_downloaded_is_said_in_the_users_terms(monkeypatch, tmp_pa
     monkeypatch.setattr(codewords, "_loaded", None)
     monkeypatch.setattr(codewords, "_MODEL", "minishlab/never-downloaded")
     said = codewords.unavailable()
-    assert said.startswith("not downloaded yet: ") and "server" in said and "`silica-core index --embed`" in said
+    assert said.startswith("not downloaded yet: ") and "the plugin" in said and "`silica-core index --embed`" in said
 
 
 def test_a_fetch_that_hangs_is_left_behind_and_a_later_one_is_used(monkeypatch):
@@ -185,3 +185,12 @@ def test_whoever_builds_the_vectors_of_code_fetches_the_table(root, monkeypatch)
     monkeypatch.setattr(CONFIG, "index_code", False)
     embeddings.fetch_code_words()
     assert fetched == [1, 1], "a folder of documents needs none"
+
+
+def test_a_long_word_is_cut_into_terms_in_no_time():
+    import time
+    from silica_core.kernel.recall.lexical import _tokens
+    start = time.monotonic()
+    assert _tokens("a1" * 20_000) == ["a1" * 20_000]
+    assert time.monotonic() - start < 1
+    assert "using" in _tokens("us\ufffeing")

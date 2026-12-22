@@ -61,35 +61,18 @@ def check_converters(config: Any) -> CheckResult:
 
 
 def check_parsers(config: Any) -> CheckResult:
-    """Read off the index: built with no network, it holds windows and not
-    functions, and once the parsers are there it goes on so until a rebuild."""
-    from silica_core.core import _index_name, _load_meta
-    from silica_core.kernel.code import codeunits
-    from silica_core.kernel.code.codeast.base import BARE_LANGUAGES, DEFINITION_LANGUAGES, grammar_for, language_for
-    from silica_core.kernel.recall.lexical import get_store
-    if not config.index_code:
-        return CheckResult("parsers", "ok", "none needed, this folder is not searched as code")
-    from tree_sitter_language_pack import downloaded_languages
-    titles, named = get_store(_index_name())._name, set()
-    files: dict[str, list[str]] = {}
-    for rel, keys in _load_meta().get("units", {}).items():
-        language = language_for(rel) or DEFINITION_LANGUAGES.get(Path(rel).suffix.lower())
-        if language and language not in BARE_LANGUAGES:
-            files.setdefault(grammar_for(language, rel), []).append(rel)
-            if any(titles.get(key) for key in keys):
-                named.add(grammar_for(language, rel))
-    here = set(downloaded_languages())
+    """A file indexed with no network holds windows and not functions, and once
+    its parser is there it goes on so until it changes, or a rebuild."""
+    from collections import Counter
 
-    def nameless(grammar: str) -> bool:
-        """No parser, or one that names what the index does not; a language whose few files hold no function is neither."""
-        return grammar not in here or any(
-            title for rel in files[grammar][:5]
-            for _off, _text, title in codeunits.units(rel, (Path(config.vault_path) / rel).read_text(encoding="utf-8", errors="replace")))
-
-    if without := sorted(grammar for grammar in files.keys() - named if nameless(grammar)):
-        return CheckResult("parsers", "warn", f"indexed with no parser, so no function is named: {', '.join(without)}",
+    from silica_core.core import _load_meta
+    without = Counter(_load_meta().get("no_parser", {}).values()) if config.index_code else {}
+    if without:
+        files = ", ".join(f"{grammar} ({n} file{'s' * (n > 1)})" for grammar, n in sorted(without.items()))
+        return CheckResult("parsers", "warn", f"indexed with no parser, so no function is named: {files}",
                            "with a network, run `silica-core index --rebuild`: it downloads them from GitHub")
-    return CheckResult("parsers", "ok", f"{len(files)} languages")
+    return CheckResult("parsers", "ok", "none missing when the code here was indexed" if config.index_code else
+                       "none needed, this folder is not searched as code")
 
 
 def check_quarantine(config: Any) -> CheckResult:

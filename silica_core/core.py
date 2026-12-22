@@ -31,6 +31,7 @@ from silica_core.config import CONFIG
 from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
 from silica_core.kernel.code.codeorder import ordered as _code_ordered
 from silica_core.kernel.code.codeunits import outline as _code_outline
+from silica_core.kernel.code.codeunits import missing_parser
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
 from silica_core.kernel.recall import paths as _paths
@@ -1232,6 +1233,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
         code_at: dict[str, float] = meta.setdefault("code_at", {})  # code file -> its stamp when these rules cut it
+        nameless: dict[str, str] = meta.setdefault("no_parser", {})  # code file -> the grammar that could not be had, for `doctor`
         root = _root()
         sources: dict[str, str] = meta.setdefault("sources", {})  # note -> the file it is a part of; absent = itself
         # The stamp each note's source was read at (ADR-0181). Kept per note, not
@@ -1309,6 +1311,9 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                     store.upsert(key, title, part, tf)
                 units[rel] = keys
                 stamps[rel] = code_at[rel] = mt
+                nameless.pop(rel, None)
+                if parts and not any(title for *_rest, title in parts) and (grammar := missing_parser(rel)):
+                    nameless[rel] = grammar
                 changed += 1
                 continue
             else:
@@ -1336,6 +1341,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             skipped.pop(gone, None)
             units.pop(gone, None)
             code_at.pop(gone, None)
+            nameless.pop(gone, None)
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
             _sections_file(gone).unlink(missing_ok=True)  # nor a deleted document its sections
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:

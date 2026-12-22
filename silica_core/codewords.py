@@ -55,7 +55,7 @@ def _table() -> _Table | str:
 
             found = [try_to_load_from_cache(_MODEL, name, revision=_REVISION) for name in _FILES]
             if not all(isinstance(path, str) for path in found):
-                return ("not downloaded yet: a server with vectors does it as it starts, "
+                return ("not downloaded yet: the plugin's server does it as it starts, "
                         "or `silica-core index --embed` where an embedding model is named")
             config, model, words = found
             arrays, settings = load_file(model), json.loads(Path(config).read_text(encoding="utf-8"))

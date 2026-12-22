@@ -183,7 +183,8 @@ def _tokens(text: str) -> list[str]:
     term and the year it contains.
     """
     out = [m.group(0).lower() for m in _ATOM.finditer(text)]
-    out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
+    if "\ufffe" in text:  # the pattern takes the square of a word's length: 13 s on one of 40,000 characters
+        out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
     for identifier in _IDENT.findall(text):
         out.extend(_identifier_terms(identifier))
     out.extend(filter(None, map(_word_term, _WORD.findall(text))))

@@ -10,12 +10,35 @@ ranks and a hit cites, with its symbol as the section and its lines as the
 span."""
 from __future__ import annotations
 
-from silica_core.kernel.code.codeast.base import BARE_LANGUAGES, Symbol, extract_skeleton, language_for
+import functools
+import os
+
+from silica_core.kernel.code.codeast.base import (
+    BARE_LANGUAGES, DEFINITION_LANGUAGES, Symbol, extract_skeleton, grammar_for, language_for)
 from silica_core.kernel.code.codeast.definitions import definitions
 
 MAX_LINES = 120     # a unit longer than this is split ...
 WINDOW_LINES = 80   # ... into windows of this many lines, under the same title
 _COMMENT = ("#", "//", "/*", "*", "*/", "--", ";")
+
+
+@functools.lru_cache(maxsize=None)
+def has_parser(grammar: str) -> bool:
+    try:
+        from tree_sitter_language_pack import get_parser
+        get_parser(grammar)
+    except Exception:
+        return False
+    return True
+
+
+def missing_parser(rel: str) -> str | None:
+    """The grammar this file is cut with, when it cannot be had: its units are
+    windows with no name, as those of a language nothing here knows."""
+    language = language_for(rel) or DEFINITION_LANGUAGES.get(os.path.splitext(rel)[1].lower())
+    if language is None or language in BARE_LANGUAGES or has_parser(grammar := grammar_for(language, rel)):
+        return None
+    return grammar
 
 
 def _symbols(rel: str, text: str) -> list[Symbol]:

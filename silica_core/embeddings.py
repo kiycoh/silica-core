@@ -330,7 +330,7 @@ def _static_model():
     global _M2V
     if _M2V is None or _M2V[0] != CONFIG.embedding_model:
         try:
-            from huggingface_hub.errors import LocalEntryNotFoundError  # type: ignore[import-not-found]
+            from huggingface_hub.utils import LocalEntryNotFoundError  # type: ignore[import-not-found]
             from model2vec import StaticModel  # type: ignore[import-not-found]
         except ImportError as e:
             raise RuntimeError("model2vec models need the [dense] extra: uv tool install 'silica-core[dense]'") from e
