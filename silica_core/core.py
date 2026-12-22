@@ -1737,10 +1737,11 @@ def _cut(rel: str, kind: str, text: str, pages: list[dict]) -> list[tuple[int, s
     # paired interval across zero, and the section-stage arms traded file
     # recall for symbol precision without either clearing it.
     # docs/baseline/2026-09-11-title-boost.md.
+    path_terms = _tokens(_path_words(rel)) if kind == "code" else []
     for off, part, title in parts:
         tf = Counter(_tokens(part))
         if kind == "code" and sum(tf.values()) >= 3:  # a bracket left between two functions is no hit for its file's name
-            tf.update(_tokens(_path_words(rel)))
+            tf.update(path_terms)
         if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
             continue
         secs.append((off, part, tf, sum(tf.values()), title))
