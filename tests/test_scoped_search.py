@@ -95,13 +95,12 @@ def test_the_dense_leg_ranks_and_counts_only_allowed_documents(two_roots, monkey
     def rank(query, live):
         # what the vectors of the current root hold: a standalone root has no b/
         secs = {key: c for key, c in cosines.items() if (core._root() / key[0]).is_file()}
-        best = sorted({rel: c for (rel, _o), c in secs.items()}.items(), key=lambda kv: (-kv[1], kv[0]))
-        return best, secs
+        return secs
 
     monkeypatch.setattr(embeddings, "enabled", lambda: True)
     monkeypatch.setattr(embeddings, "load", lambda: ({}, None))
     monkeypatch.setattr(embeddings, "consent_needed", lambda: None)
-    monkeypatch.setattr(embeddings, "rank", rank)
+    monkeypatch.setattr(embeddings, "section_cosines", rank)
     scoped = two_roots.search_full("flush", within=["a"])
     alone = two_roots.search_alone("flush")
     assert scoped["dense"] == {"state": "ready", "docs": 2}

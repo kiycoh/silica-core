@@ -50,7 +50,7 @@ def _with_vectors(monkeypatch, engine: Engine, cosines: dict) -> None:
     monkeypatch.setattr(embeddings, "enabled", lambda: True)
     monkeypatch.setattr(embeddings, "load", lambda: ({}, None))
     monkeypatch.setattr(embeddings, "consent_needed", lambda: None)
-    monkeypatch.setattr(embeddings, "rank", lambda query, live: ([], dict(cosines)))
+    monkeypatch.setattr(embeddings, "section_cosines", lambda query, live: dict(cosines))
     monkeypatch.setattr(core, "_vector_name", lambda rel, off, title: 0)
 
 
