@@ -204,6 +204,7 @@ class LexicalStore(DiskSynced):
         self._lock = threading.RLock()
         self._dirty: set[str] = set()
         self._gone: set[str] = set()
+        self.changes = 0  # moves with every change of what is held, for a caller that keeps what it made of it
 
     def __len__(self) -> int:
         return len(self._docs)
@@ -239,6 +240,7 @@ class LexicalStore(DiskSynced):
         self._name_lower[path] = name.lower()
         self._dirty.add(path)
         self._gone.discard(path)
+        self.changes += 1
 
     def remove(self, path: str) -> None:
         self._unindex(path)
@@ -248,6 +250,7 @@ class LexicalStore(DiskSynced):
         self._name_lower.pop(path, None)
         self._gone.add(path)
         self._dirty.discard(path)
+        self.changes += 1
 
     def paths(self) -> list[str]:
         return list(self._docs)
@@ -353,6 +356,7 @@ class LexicalStore(DiskSynced):
                 docs[p], lens[p], names[p] = self._docs[p], self._len[p], self._name[p]
         self._docs, self._len, self._name = docs, lens, names
         self._reindex()
+        self.changes += 1
 
     def _snapshot(self) -> tuple[dict, dict, dict]:
         return (dict(self._docs), dict(self._len), dict(self._name))
