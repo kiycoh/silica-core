@@ -110,7 +110,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("query")
     s.add_argument("--folder", default="")
     s.add_argument("-k", type=int, default=5)
-    s.add_argument("--per-doc", type=int, default=2)
+    s.add_argument("--per-doc", type=int, help="max sections per document (default 2, and half of -k for a PDF)")
     s.add_argument("--width", type=int, default=600)
     s.add_argument("--exclude", action="append", default=[], metavar="PATH",
                    help="a path already read; its document leaves the ranking (repeatable)")
@@ -237,7 +237,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "index":
         if a.yes or a.json:
             p.error("--yes and --json go with --prune")
-        return _emit(core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote))
+        built = core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote)
+        if a.embed and "error" not in built:
+            from silica_core import embeddings
+            embeddings.fetch_code_words()
+        return _emit(built)
     if a.cmd == "repl":
         from silica_core.repl import main as repl_main
         return repl_main()

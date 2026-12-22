@@ -60,6 +60,21 @@ def check_converters(config: Any) -> CheckResult:
                        "" if shutil.which("mineru") else "optional: install mineru for scanned PDFs and images")
 
 
+def check_parsers(config: Any) -> CheckResult:
+    """A file indexed with no network holds windows and not functions, and once
+    its parser is there it goes on so until it changes, or a rebuild."""
+    from collections import Counter
+
+    from silica_core.core import _load_meta
+    without = Counter(_load_meta().get("no_parser", {}).values()) if config.index_code else {}
+    if without:
+        files = ", ".join(f"{grammar} ({n} file{'s' * (n > 1)})" for grammar, n in sorted(without.items()))
+        return CheckResult("parsers", "warn", f"indexed with no parser, so no function is named: {files}",
+                           "with a network, run `silica-core index --rebuild`: it downloads them from GitHub")
+    return CheckResult("parsers", "ok", "none missing when the code here was indexed" if config.index_code else
+                       "none needed, this folder is not searched as code")
+
+
 def check_quarantine(config: Any) -> CheckResult:
     from silica_core.kernel.recall.paths import index_dir
     q = index_dir() / "quarantine"
@@ -114,7 +129,7 @@ def check_model(config: Any) -> CheckResult:
                        "" if (key or "localhost" in base) else "no API key found for this provider")
 
 
-CHECKS = (check_root, check_index, check_embeddings, check_models, check_model, check_extras, check_converters, check_quarantine)
+CHECKS = (check_root, check_index, check_embeddings, check_models, check_model, check_extras, check_converters, check_parsers, check_quarantine)
 
 
 def run_checks(config: Any) -> list[CheckResult]:

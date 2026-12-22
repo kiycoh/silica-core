@@ -114,7 +114,7 @@ in. The Claude Code plugin alone puts no `silica-core` on your `PATH`: write
 | `silica-core index --embed` | also makes the vectors of the sections, with the model `SILICA_EMBEDDING_MODEL` names. For an endpoint on another machine, `--allow-remote` lets the text leave this one, and is remembered for that host | unset the variable; for the permission, delete `~/.silica/embedding_consent.json` |
 | `silica-core index --prune` | lists the indexes whose folder is gone and deletes nothing. `--prune --yes` deletes what it lists, `--prune --json` prints the list as JSON | `silica-core index` in the folder builds it again |
 | `silica-core import <file>` | writes the text of a PDF or an office file into a `.md` beside it; with MinerU, scans and images too | delete the `.md` |
-| `silica-core doctor` | checks this install and this folder: index, embedder, reranker, what it can convert. `--json` for a script | |
+| `silica-core doctor` | checks this install and this folder: index, embedder, reranker, parsers, what it can convert. `--json` for a script | |
 | `silica-core models install` | downloads an embedder and a reranker for an NVIDIA GPU or an Apple Silicon Mac, about 980 MB, and turns them on | [Turn them off](#turn-them-off-or-remove-them) |
 | `silica-core mcp` | the MCP server, which your client starts. `--retrieval local-hybrid` uses [the models on this machine](#the-models-on-your-gpu), `--extended` adds the wikilink tools | |
 | `silica-core repl` | a small agent over the same tools, in the terminal. It needs `SILICA_MODEL` | |
@@ -388,7 +388,7 @@ This is what the Claude Code plugin and every entry `silica-core setup` writes d
 | Folder | With the models installed | Without them |
 |---|---|---|
 | documents | words, EmbeddingGemma 2 and the reranker | words alone |
-| code | words and `potion-retrieval-32M`, a small static model that needs no GPU | the same |
+| code | words, `potion-retrieval-32M` and, for the order of the code, `shimmer`: small static models that need no GPU | the same |
 
 Without the models, the first search of a session in a folder of documents says
 in its `dense` field that it ranked by words alone, and which command adds them.
@@ -593,7 +593,7 @@ inside a session. On an older client, add the marketplace first:
 3. Press **Index** above the prompt, or type `/silica-init`. Nothing is
    indexed until you do.
 4. Ask a question about the folder. Claude searches it with `silica_search`.
-   In a folder whose code is indexed the server downloads a small model the
+   In a folder whose code is indexed the server downloads two small models the
    first time, and until the vectors are built the search is lexical and its
    replies say `dense: warming`. In a folder of documents it searches by words
    alone, until you [install the models](#the-models-on-your-gpu).
@@ -619,7 +619,10 @@ one sends your files, prompts or conversation anywhere.
   version `claude plugin list` shows. The first time, uv installs the
   packages pinned in `uv.lock` from PyPI (and a Python build if the machine
   has no Python 3.11 or newer). In a folder whose code is indexed the server
-  also downloads the `potion-retrieval-32M` model from Hugging Face, once.
+  also downloads, once each, the `potion-retrieval-32M` and `shimmer` (1.5 MB)
+  models from Hugging Face and the parsers of the languages it reads (19 MB on Linux) from GitHub.
+  Without the parsers a source file is indexed in unnamed 80-line windows;
+  once they can be downloaded, `silica-core index --rebuild` names them.
   Nothing else is downloaded. If you ran `silica-core models install`, in
   folders of documents it starts [those models](#the-models-on-your-gpu).
 - **Indexing.** In a folder that isn't indexed yet, the mod shows an
@@ -711,7 +714,7 @@ is for.
 
 ## Notes
 
-- **What it reads:** markdown, `.txt`, `.rst` and PDFs with a text layer directly, one PDF page per section; DOCX, EPUB, FB2, RTF, XLS and ODF converted with no extra; scanned PDFs, images, PPTX and XLSX through `silica-core import` with [MinerU](https://github.com/opendatalab/MinerU); audio and video with `ffmpeg` plus `SILICA_STT_BASE_URL`; CSV readable by line, excluded from search. In a source tree the code lane adds source files and their `json`, `yaml`, `toml`, `cfg` and `ini`. `silica-core doctor` says which lanes this machine has.
+- **What it reads:** markdown, `.txt`, `.rst` and PDFs with a text layer directly, one PDF page per section; DOCX, EPUB, FB2, RTF, XLS and ODF converted with no extra; scanned PDFs, images, PPTX and XLSX through `silica-core import` with [MinerU](https://github.com/opendatalab/MinerU); audio and video with `ffmpeg` plus `SILICA_STT_BASE_URL`; CSV readable by line, excluded from search. In a source tree the code lane adds source files and their `json`, `yaml`, `toml`, `cfg` and `ini`: by function, class and method in Python, TypeScript, JavaScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, Kotlin, Swift, Scala, Bash, Lua, Elixir, Haskell and Zig; in 80-line windows in SQL, Dart, Julia, R, Perl, Clojure, Erlang, OCaml, F#, Objective-C (`.m`), Groovy, Vue and Svelte. `silica_code_pack` has callers and imports for the first six alone. `silica-core doctor` says which lanes this machine has.
 - **The dense leg:** section embeddings that catch a paraphrase sharing no rare word with the answer. `uv tool install` stays lexical until `silica-core index --embed`, with the `[dense]` extra's local model or any OpenAI-compatible `/v1/embeddings` endpoint. Text leaves the machine only for a remote endpoint, and only after `silica-core index --embed --allow-remote` grants that host once. Variables and reply states in [TOOLS.md](TOOLS.md), the ollama recipe in [public/harnesses.md](public/harnesses.md).
 - **More surfaces:** `silica-core mcp --extended` adds the wikilink tools; `silica-core connect` (extra `[connect]`) hosts the bridge the Obsidian plugin dials into, so writes land through the vault API while the app is open; `silica-core repl` runs a small reference agent over the same tools, the one surface that needs a model (`SILICA_MODEL`).
 - **Not in the core:** no memory lane, prompt injection, summaries or undo journal. Undo is git.

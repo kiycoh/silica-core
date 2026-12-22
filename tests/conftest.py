@@ -49,6 +49,12 @@ def _reset_retrieval_mode() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_word_table_is_downloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from silica_core import codewords
+    monkeypatch.setattr(codewords, "_table", lambda: "not downloaded in tests")
+
+
+@pytest.fixture(autouse=True)
 def _reset_manifest_cache() -> None:
     import silica_core.kernel.vault_manifest as manifest_mod
     manifest_mod.reset_manifest_cache()

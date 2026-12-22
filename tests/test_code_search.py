@@ -6,6 +6,8 @@ beside notes and cites the symbol and its lines; the read serves a symbol by
 name; an edit invalidates the file's units; the switch off keeps code out."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from silica_core.kernel.code.codeunits import units
@@ -45,7 +47,7 @@ def test_units_are_symbols_residue_and_windows():
     long = "def f():\n" + "    x = 1\n" * 200
     parts = units("b.py", long)
     assert [t for _o, _p, t in parts] == ["f", "f", "f"] and parts[1][0] == len("def f():\n" + "    x = 1\n" * 79)
-    assert [t for _o, _p, t in units("c.rs", "fn a() {}\n" * 200)] == [""] * 3  # no parser: windows
+    assert [t for _o, _p, t in units("c.sql", "SELECT 1;\n" * 200)] == [""] * 3  # no parser: windows
 
 
 def test_identifiers_are_indexed_whole_and_in_pieces():
@@ -174,3 +176,172 @@ def test_a_refresh_does_not_wait_for_another_builder(root, tmp_path):
         assert not s.is_alive(), "the search waited on the other process's build"
         assert out["index"]["state"] == "stale" and out["index"]["pending"] == 1  # served as committed, and says so
         assert out["hits"] and all(h["path"] != "later.md" for h in out["hits"])
+
+
+GO = "package a\n\nfunc Free() {\n}\n\nfunc Dispatch() {\n}\n"
+
+
+def _as_an_older_version_left_it(root, monkeypatch, *, touch=()):
+    """Build with the Go functions unnamed and no record of the code rules, as
+    0.16 does; `touch` are the files alone that it reads again."""
+    from silica_core.kernel.code import codeunits
+
+    with monkeypatch.context() as older:
+        older.setattr(codeunits, "definitions", lambda rel, text: [])
+        root._section_cache.clear()
+        if touch:  # it shares the folder: what it does not know, it writes back as it was
+            before = root._load_meta().get("code_at", {})
+            root.build_index()
+            meta = root._load_meta()
+            meta["code_at"] = before
+        else:
+            root.build_index()
+            meta = root._load_meta()
+            meta.pop("code_at", None), meta.pop("code_rules")
+        root._meta_path().write_bytes(root.orjson.dumps(meta))
+    import shutil
+    shutil.rmtree(root._paths.index_dir() / "sections", ignore_errors=True)
+    root._section_cache.clear()
+
+
+def test_an_index_cut_by_older_code_rules_reads_its_code_again_and_nothing_else(root, monkeypatch, tmp_path):
+    """The mtime of a Go file does not move when this version learns to name its
+    functions: its units, and its vectors at the old offsets, are made again;
+    the notes beside it are not."""
+    from silica_core import embeddings
+
+    (tmp_path / "pkg" / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
+    forgotten: list[set[str]] = []
+    monkeypatch.setattr(embeddings, "forget", lambda rels, offsets_of: forgotten.append(set(rels)))
+    assert root.build_index()["changed"] == 2  # store.py and route.go; big.json is over the size, notes.md is no code
+    assert forgotten == [{"pkg/store.py", "pkg/route.go"}]
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+    assert root.build_index()["changed"] == 0 and len(forgotten) == 1
+
+
+def test_a_file_an_older_version_read_since_is_cut_again(root, monkeypatch, tmp_path):
+    """The plugin and the app share one index folder at two versions."""
+    go = tmp_path / "pkg" / "route.go"
+    go.write_text(GO, encoding="utf-8")
+    root.build_index()
+    go.write_text(GO.replace("Free", "Release"), encoding="utf-8")
+    os.utime(go, (1, 1_900_000_000))
+    _as_an_older_version_left_it(root, monkeypatch, touch=[go])
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+def test_the_first_search_after_an_upgrade_finds_the_code(root, monkeypatch, tmp_path):
+    """However many files wait: at the old offsets none of their functions is a hit."""
+    monkeypatch.setattr(root, "STALE_BUDGET", 0)
+    (tmp_path / "pkg" / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_an_upgrade_keeps_the_code_of_a_folder_it_cannot_read(root, monkeypatch, tmp_path):
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    (shut / "route.go").write_text(GO, encoding="utf-8")
+    _as_an_older_version_left_it(root, monkeypatch)
+    shut.chmod(0)
+    try:
+        root.build_index()
+        assert "shut/route.go" in root._load_meta()["stamps"]
+    finally:
+        shut.chmod(0o755)
+    root.build_index()
+    assert [h["section"] for h in root.search("dispatch")["hits"]] == ["Dispatch"]
+
+
+def test_a_file_named_in_the_question_leaves_room_for_the_others(root, tmp_path):
+    """Each of its thirty functions carries the file's name: alone they fill
+    the pool, `per_doc` keeps two, and three places stayed empty."""
+    (tmp_path / "sessions.py").write_text("".join(f"def step_{n}(value):\n    return value + {n}\n\n\n" for n in range(30)), encoding="utf-8")
+    for n in range(6):
+        (tmp_path / f"client_{n}.py").write_text(f"def connect_{n}(host):\n    # opens one of the sessions\n    return host\n", encoding="utf-8")
+    root.build_index()
+    hits = root.search("sessions", k=5)["hits"]
+    assert len(hits) == 5 and [h["path"] for h in hits].count("sessions.py") == 2
+
+
+def test_a_bracket_left_between_two_functions_takes_no_place(root, tmp_path):
+    for n in range(12):
+        (tmp_path / "billing").mkdir(exist_ok=True)
+        (tmp_path / "billing" / f"part_{n}.ts").write_text(f"class Part{n} {{\n  add(row) {{\n    return row + {n}\n  }}\n}}\n", encoding="utf-8")
+    root.build_index()
+    assert len(root.search("billing", k=5)["hits"]) == 5
+
+
+def test_a_code_file_is_found_by_the_words_of_its_path(root, tmp_path):
+    """No line of the file says `billing` or `invoice`: its folder and its name
+    do. The reply counts them as matched, since the hit's `path` holds them; a
+    note's folder stays out of its words, as before."""
+    (tmp_path / "billing").mkdir()
+    (tmp_path / "billing" / "invoice_total.py").write_text("def add(rows):\n    return sum(rows)\n", encoding="utf-8")
+    (tmp_path / "billing" / "minutes.md").write_text("# Meeting\n\nNothing was decided.\n", encoding="utf-8")
+    root.build_index()
+    reply = root.search("billing invoice")
+    assert [(h["path"], h["section"], h["matched_terms"]) for h in reply["hits"]] == [
+        ("billing/invoice_total.py", "add", ["billing", "invoice"])]
+    assert reply["terms_absent"] == []
+
+
+def test_the_words_of_a_path_are_no_part_of_the_text_served(root, tmp_path):
+    """Nor do they make a hit of a scrap: the `)` left between two functions."""
+    (tmp_path / "invoice.py").write_text("def add(rows):\n    return sum(rows)\n\n(1\n )\n\ndef sub(rows):\n    pass\n", encoding="utf-8")
+    root.build_index()
+    hits = root.search("invoice rows")["hits"]
+    assert {h["section"] for h in hits} == {"add", "sub"}
+    assert hits[0]["window"].strip() in ("def add(rows):\n    return sum(rows)", "def sub(rows):\n    pass")
+
+
+def test_code_is_reordered_only_among_the_places_code_holds(root, tmp_path):
+    """Else a definition the question names would push every note down: with
+    notes and code in one folder a note was first for 0.34 of the questions
+    it answers, against 0.81."""
+    (tmp_path / "guide.md").write_text("# Guide\n\n## Retry policy\n\nretry policy backoff retryPolicy retry policy\n")
+    (tmp_path / "calls.py").write_text("def go():\n    # retry policy backoff\n    retryPolicy(); retryPolicy(); retryPolicy()\n")
+    (tmp_path / "policy.py").write_text("def retryPolicy():\n    wait = 1\n    total = 2\n    limit = 3\n    return wait, total, limit\n")
+    root.build_index()
+    paths = [h["path"] for h in root.search("retryPolicy backoff retry policy")["hits"]]
+    assert paths[0] == "guide.md"
+    assert paths.index("policy.py") < paths.index("calls.py")
+
+
+def test_functions_do_not_crowd_a_note_out(root, tmp_path):
+    """Each function is ranked beside whole notes, so forty that hold a word of
+    the question took every candidate place, and the note was never read."""
+    (tmp_path / "guide.md").write_text("# Guide\n\n" + "Other matters of the project, at length.\n\n" * 60
+                                       + "## Custom retry\n\nHow a custom retry is set.\n", encoding="utf-8")
+    (tmp_path / "retry").mkdir()
+    for n in range(40):
+        (tmp_path / "retry" / f"retry_{n}.py").write_text(f"def custom_retry_{n}(retry):\n    return retry\n", encoding="utf-8")
+    root.build_index()
+    assert "guide.md" in [h["path"] for h in root.search("Custom retry")["hits"]]
+
+
+def test_a_note_keeps_its_place_though_a_file_has_its_two(root, tmp_path):
+    """`a.py` holds the first three places and shows two of them, so the note
+    was third; reordered, its third unit no longer stood before the note."""
+    (tmp_path / "a.py").write_text("".join(f"def retry_{n}(retry):\n    return retry, retry, retry\n\n\n" for n in range(3)), encoding="utf-8")
+    (tmp_path / "guide.md").write_text("# Retry\n\nA retry, and what the guide says of it at some length, in words of its own.\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text("def sendRequest(value):\n    first = value\n    second = first\n    return retry(second), first, value\n", encoding="utf-8")
+    root.build_index()
+    from silica_core.kernel.code import codeorder
+    real = codeorder.ordered
+    for question in ("retry", "retry sendRequest"):
+        hits = [h["path"] for h in root.search(question, k=5)["hits"]]
+        root._code_ordered = lambda scores, titles, questions: list(scores)
+        try:
+            as_ranked = [h["path"] for h in root.search(question, k=5)["hits"]]
+        finally:
+            root._code_ordered = real
+        assert hits.index("guide.md") == as_ranked.index("guide.md"), (question, hits, as_ranked)
+
+
+def test_a_k_below_one_does_not_open_the_whole_folder(root, tmp_path):
+    (tmp_path / "many.py").write_text("".join(f"def retry_{n}(retry):\n    return retry\n\n\n" for n in range(60)), encoding="utf-8")
+    root.build_index()
+    assert len(root.search("retry", k=-1, per_doc=99)["hits"]) <= 20

@@ -1646,19 +1646,25 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "huggingface-hub" },
     { name = "mcp" },
     { name = "model2vec" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "safetensors" },
+    { name = "tokenizers" },
     { name = "websockets" },
 ]
 connect = [
     { name = "websockets" },
 ]
 dense = [
+    { name = "huggingface-hub" },
     { name = "model2vec" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "safetensors" },
+    { name = "tokenizers" },
 ]
 dev = [
     { name = "import-linter" },
@@ -1673,6 +1679,7 @@ mcp = [
 [package.metadata]
 requires-dist = [
     { name = "httpx" },
+    { name = "huggingface-hub", marker = "extra == 'dense'", specifier = ">=0.20" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
     { name = "mammoth", specifier = ">=1.9" },
     { name = "markdown-it-py" },
@@ -1688,12 +1695,14 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16" },
+    { name = "safetensors", marker = "extra == 'dense'", specifier = ">=0.4" },
     { name = "silica-core", extras = ["connect", "dense", "mcp"], marker = "extra == 'all'" },
     { name = "snowballstemmer" },
     { name = "stop-words", specifier = ">=2025.11.4" },
     { name = "striprtf", specifier = ">=0.0.29" },
+    { name = "tokenizers", marker = "extra == 'dense'", specifier = ">=0.20" },
     { name = "tree-sitter", specifier = ">=0.25,<0.26" },
-    { name = "tree-sitter-language-pack", specifier = ">=1.13" },
+    { name = "tree-sitter-language-pack", specifier = ">=1.13,<2" },
     { name = "websockets", marker = "extra == 'connect'", specifier = ">=16.0" },
     { name = "xlrd", specifier = ">=2.0" },
 ]

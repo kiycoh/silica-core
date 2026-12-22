@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import itertools
 import math
 import mmap
 import os
@@ -47,6 +48,7 @@ from urllib.parse import urlsplit
 
 import orjson
 
+from silica_core import codewords
 from silica_core.config import CONFIG
 from silica_core.kernel.recall import paths as _paths
 from silica_core.kernel.vault_manifest import searched_as_code
@@ -226,6 +228,12 @@ def retry_warm_up() -> None:
         warm_up()
 
 
+def fetch_code_words() -> None:
+    """The table that orders the code, for whoever has just built the vectors."""
+    if _local_model() and CONFIG.index_code:
+        codewords.fetch()
+
+
 def warm_up() -> threading.Thread:
     """Build the index, then its vectors, in a background thread: lexical
     search serves as soon as the first phase lands (`wait_vectors` apart), `dense` says
@@ -253,6 +261,7 @@ def warm_up() -> threading.Thread:
             _LEXICAL.set()
             if _local_model():
                 _static_model()  # loaded, or fetched, now: `ready` promises the first query no wait and no surprise
+                codewords.unavailable()  # the same for its table, when it is on disk
             else:
                 models.wait_first_answer(CONFIG.embedding_base_url)  # or a build at a starting server fails for the session
             out = core.build_index(embed=True)
@@ -267,6 +276,8 @@ def warm_up() -> threading.Thread:
         finally:
             _LEXICAL.set()
             _SETTLED.set()
+        if _MODE["state"] == "ready":
+            fetch_code_words()  # after `ready`: the search goes without until it lands
 
     _forget_wait()
     _MODE.pop("hint", None)
@@ -319,10 +330,18 @@ def _static_model():
     global _M2V
     if _M2V is None or _M2V[0] != CONFIG.embedding_model:
         try:
+            from huggingface_hub.utils import LocalEntryNotFoundError  # type: ignore[import-not-found]
             from model2vec import StaticModel  # type: ignore[import-not-found]
         except ImportError as e:
             raise RuntimeError("model2vec models need the [dense] extra: uv tool install 'silica-core[dense]'") from e
-        _M2V = (CONFIG.embedding_model, StaticModel.from_pretrained(CONFIG.embedding_model[len(MODEL2VEC_PREFIX):]))
+        name = CONFIG.embedding_model[len(MODEL2VEC_PREFIX):]
+        try:  # what is on disk serves: by default it asks the hub first, 139 s with packets dropped
+            model = StaticModel.from_pretrained(name, force_download=False)
+        except LocalEntryNotFoundError:  # nothing on disk, and no network to have it from
+            raise
+        except Exception:  # a download that was cut short
+            model = StaticModel.from_pretrained(name)
+        _M2V = (CONFIG.embedding_model, model)
     return _M2V[1]
 
 
@@ -785,9 +804,8 @@ def rank(query: str, live: dict[str, float]) -> tuple[list[tuple[str, float]], d
     for rel, d in meta["docs"].items():
         if live.get(rel) != d["mtime"]:
             continue
-        for i, off in enumerate(d["offsets"]):
-            s = scores[d["row"] + i]
-            sections[(rel, off)] = s
-            if s > best.get(rel, -2.0):
-                best[rel] = s
+        if offsets := d["offsets"]:
+            its_scores = scores[d["row"]:d["row"] + len(offsets)]
+            sections.update(zip(zip(itertools.repeat(rel), offsets), its_scores))
+            best[rel] = max(its_scores)
     return sorted(best.items(), key=lambda kv: (-kv[1], kv[0])), sections

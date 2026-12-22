@@ -203,7 +203,7 @@ class Engine:
             self._write_state()
 
     def search(self, query: str, *, within: list[str] | None = None, folder: str = "", k: int = 5,
-               per_doc: int = 2, width: int = 600, queries: list[str] | None = None,
+               per_doc: int | None = None, width: int = 600, queries: list[str] | None = None,
                exclude: list[str] | None = None, prop: list[str] | None = None) -> dict:
         with self._entered(within) as within:
             return core._run_search(query, folder, k, per_doc, width, queries, exclude, within, prop)
@@ -250,8 +250,12 @@ class Engine:
         new Engine on another root is constructed meanwhile; a change of
         embedder, index or PDF reader raises `EngineBusy` until it ends."""
         with self._entered(building=True):
-            return core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
-                                    progress=progress)
+            built = core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
+                                     progress=progress)
+        if embed and "error" not in built:  # after the build: until it ends no setting can change
+            from silica_core import embeddings
+            embeddings.fetch_code_words()
+        return built
 
     def index_inventory(self) -> dict:
         """What the index holds per file: `stamps` (path -> mtime indexed),

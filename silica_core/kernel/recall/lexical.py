@@ -10,6 +10,7 @@ Scores are raw BM25: comparable within one call, never a probability.
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 import threading
@@ -148,16 +149,24 @@ _HUMP = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z]+")
 _CAMEL = re.compile(r"[a-z][A-Z]|[A-Z]{2}[a-z]")
 
 
-def _identifiers(text: str):
-    for m in _IDENT.finditer(text):
-        s = m.group(0).strip("_")
-        if "_" in s:
-            yield s.lower()
-        elif len(s) > 3 and _CAMEL.search(s):
-            for w in _HUMP.findall(s):
-                w = w.lower()
-                if len(w) >= 2 and w not in STOPWORDS_FOLDED:
-                    yield w
+# Both remembered: a folder repeats its words, and cleaning each one again at
+# every occurrence was a third of a first index of code.
+@functools.lru_cache(maxsize=65_536)
+def _identifier_terms(identifier: str) -> tuple[str, ...]:
+    s = identifier.strip("_")
+    if "_" in s:
+        return (s.lower(),)
+    if len(s) > 3 and _CAMEL.search(s):
+        return tuple(w for hump in _HUMP.findall(s)
+                     if len(w := hump.lower()) >= 2 and w not in STOPWORDS_FOLDED)
+    return ()
+
+
+@functools.lru_cache(maxsize=65_536)
+def _word_term(word: str) -> str:
+    """The term a word is indexed as, empty when it is none."""
+    term = _fold(word.lower())
+    return term if len(term) >= 2 and term not in STOPWORDS_FOLDED else ""
 
 
 def _tokens(text: str) -> list[str]:
@@ -174,12 +183,11 @@ def _tokens(text: str) -> list[str]:
     term and the year it contains.
     """
     out = [m.group(0).lower() for m in _ATOM.finditer(text)]
-    out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
-    out.extend(_identifiers(text))
-    for m in _WORD.finditer(text):
-        word = _fold(m.group(0).lower())
-        if len(word) >= 2 and word not in STOPWORDS_FOLDED:
-            out.append(word)
+    if "\ufffe" in text:  # the pattern takes the square of a word's length: 13 s on one of 40,000 characters
+        out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
+    for identifier in _IDENT.findall(text):
+        out.extend(_identifier_terms(identifier))
+    out.extend(filter(None, map(_word_term, _WORD.findall(text))))
     return out
 
 
@@ -215,15 +223,16 @@ class LexicalStore(DiskSynced):
         self._postings = build_postings(self._docs)
         self._name_lower = {path: name.lower() for path, name in self._name.items()}
 
-    def upsert(self, path: str, name: str, body: str) -> None:
+    def upsert(self, path: str, name: str, body: str, body_terms: dict[str, int] | None = None) -> None:
+        """`body_terms` is the body already counted, for a caller that has
+        done so: counting it twice was a third of a code index's time."""
         if path in self._docs:
             self._unindex(path)
-        toks = _tokens(f"{name}\n{body}")
-        tf: dict[str, int] = {}
-        for t in toks:
+        tf: dict[str, int] = dict(body_terms or {})
+        for t in _tokens(f"{name}\n{body}" if body_terms is None else name):
             tf[t] = tf.get(t, 0) + 1
         self._docs[path] = tf
-        self._len[path] = len(toks)
+        self._len[path] = sum(tf.values())
         self._name[path] = name
         for term, f in tf.items():
             self._postings.setdefault(term, {})[path] = f

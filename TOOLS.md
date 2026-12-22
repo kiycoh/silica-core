@@ -131,7 +131,7 @@ the original as `source`. A PDF the index has not read yet is `changed`, not
 
 ## 2. `silica_search` — ranked passages with an honest zero
 
-`silica_search(query, folder="", k=5, per_doc=2, width=600, queries=[], exclude=[], prop=[])`
+`silica_search(query, folder="", k=5, per_doc=None, width=600, queries=[], exclude=[], prop=[])`
 
 For a question that names no identifier, this comes before any grep (a
 Grep tool, or grep or rg in a shell), Glob or Read; grep is for an exact string or a symbol name already known (the
@@ -140,14 +140,24 @@ writes; measured 2026-09-10, with a prompt hook that carried the same ask
 then and ships no more, it took Sonnet from 0 to 17 searches in 20
 questions). Ranking, in order: BM25 over whole documents; BM25 over
 heading-delimited sections inside the top documents; at most `per_doc`
-sections per document; for each hit, the `width`-character window densest
+sections per document (left out: two, and for a `.pdf` file half of `k` rounded up,
+since a long report answers over several pages); for each hit, the `width`-character window densest
 in idf-weighted query terms, with its line number. In a source tree
 (`sources` in vault.yaml; a git repository by default; `SILICA_INDEX_CODE`
 overrides) a source file is indexed one unit per function, method, class or
 constant (module-level code between them as its own unit, 80-line windows
 where no parser applies), each unit a document to BM25 and a vector to the
 dense leg: the hit's `section` is the qualified symbol, `span` its first and
-last line, and `silica_read(path, section=<symbol>)` serves the body. A PDF's section is a page (its text layer has
+last line, and `silica_read(path, section=<symbol>)` serves the body. A
+name defined more than once in a file (two `impl` blocks of one Rust type)
+is refused there: read the hit's `span` by lines instead. Where notes and
+code are searched together each has candidates of its own (3 x `k` documents, 5
+x `k` units, 10 at least), so a folder's functions do not crowd its notes out.
+The units found are then put in order: a definition of an identifier in the
+question first, a file with several matching units up, tests and examples
+last unless asked for. With the static model (`dense`), learned word weights
+(`shimmer`, 1.5 MB, English) vote on that order too. Units change places with
+units alone: a note stays where its own rank put it. A PDF's section is a page (its text layer has
 no headings), so on a PDF hit widen `width` (1200-1500) rather than reading
 the page: five 1500-char windows cost 60% less than five page reads
 (measured 2026-09-09).
@@ -283,7 +293,9 @@ prop_unknown?, prop_unreadable?}, index}`.
   instead of quoted under the hit's line.
 - `score` is the raw BM25 of the section. It is comparable only within one
   call and is never a probability of relevance or truth.
-- `matched_terms` lists the distinct query terms present in that hit.
+- `matched_terms` lists the distinct query terms present in that hit. A code
+  unit is also found by its file's name and its three nearest folders, so a
+  term here may stand in the hit's `path` and not in its `window`.
 - `coverage` is the share of the query's idf mass that the hit's matched
   terms carry, from 0 to 1. A hit that matches every rare term is near 1; a
   hit that matches only the common words is near 0. A term in `terms_absent`
@@ -387,7 +399,10 @@ embedded again, and never written: both versions may serve one folder). The leg 
 time, not the caller's: there is no parameter. It runs on every search once
 the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
-run while the search stayed lexical: `off` (no embedder named, or, under
+run while the search stayed lexical. With `"code_words"` it ran, but the
+table of learned word weights that also orders the code could not be had, and
+why: a server that builds vectors downloads it as it starts, as does
+`silica-core index --embed` where an embedding model is named, and a search never does. The states: `off` (no embedder named, or, under
 `--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
 says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval
@@ -428,7 +443,7 @@ with `{model, query, documents, top_n}`; `SILICA_RERANK_MODEL`, default
 `bge-reranker-v2-m3`). It reorders the first `SILICA_RERANK_POOL` (default
 20, never fewer than `k`) of the fused sections, each sent as `<stem> ›
 <heading>` and its 800-character window densest in the query's words, and
-`per_doc` and `k` then cut the new order. Only order and selection change:
+`per_doc` and `k` then cut the new order. It has the last word on code as well. Only order and selection change:
 each hit's `score`, `matched_terms`, `coverage` and the reply's
 `terms_absent` read as without it, and a reranked hit carries
 `rerank_score`. The reply's `rerank` says `{"ran": true, "model", "pool"}`,

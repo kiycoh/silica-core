@@ -268,3 +268,18 @@ def test_a_part_that_is_not_its_slice_of_the_text_is_never_stored(root, tmp_path
     monkeypatch.setattr(root, "_code_units", lambda rel, text: [(0, "def river(): rewritten", "river")])
     assert sections(root, "doc.py")[1][1] == "def river(): rewritten"
     assert entries(tmp_path) == []
+
+
+def test_keeping_the_sections_of_a_document_does_not_wait_for_the_disk(root, tmp_path, monkeypatch):
+    """On a busy disk one wait a document was half of a first index: 51 s against
+    23 on 2,964 files (2026-12-22). An entry that a power cut tears is made
+    again (above); the index's own files still wait."""
+    from silica_core.kernel.recall import paths
+
+    waits: list[int] = []
+    monkeypatch.setattr(paths.os, "fsync", waits.append)
+    (tmp_path / "a.md").write_text("# a\n\nthe river and the dam\n", encoding="utf-8")
+    sections(root, "a.md")
+    assert len(entries(tmp_path)) == 1 and waits == []
+    root.build_index()
+    assert waits

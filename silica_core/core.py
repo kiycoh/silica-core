@@ -29,7 +29,9 @@ from pydantic import Field
 from silica_core import properties
 from silica_core.config import CONFIG
 from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
+from silica_core.kernel.code.codeorder import ordered as _code_ordered
 from silica_core.kernel.code.codeunits import outline as _code_outline
+from silica_core.kernel.code.codeunits import missing_parser
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
 from silica_core.kernel.recall import paths as _paths
@@ -678,14 +680,33 @@ def _meta_path() -> Path:
 
 
 def _load_meta() -> dict:
-    """The stamps file; an index built by another tokenizer reads as never built."""
+    """The stamps file; an index built by another tokenizer reads as never
+    built. A code file cut by other rules than these has `_RECUT` for its
+    stamp, which no file on disk has, so it is read again and no document is.
+    What its units were cut at is kept per file (`code_at`), like the notes'
+    `source_at`: an older version sharing the folder stamps what it reads and
+    leaves that as it was."""
     try:
         meta = orjson.loads(_meta_path().read_bytes())
     except (OSError, ValueError):
         meta = {}
     if meta.get("tokenizer") != TOKENIZER_VERSION:
-        return {"built_at": None, "stamps": {}, "tokenizer": TOKENIZER_VERSION}
+        return {"built_at": None, "stamps": {}, "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
+    if meta.get("code_rules") != _CODE_RULES:
+        meta.update(code_rules=_CODE_RULES, code_at={})
+    stamps, code_at = meta["stamps"], meta.get("code_at", {})
+    for rel in meta.get("units", {}):
+        if rel in stamps and code_at.get(rel) != stamps[rel]:
+            stamps[rel] = _RECUT
     return meta
+
+
+_RECUT = -1.0
+
+
+def _to_recut(meta: dict, live: dict[str, float]) -> set[str]:
+    """The code files to cut again that can be read now: one the system refuses is in `live` at the stamp it has."""
+    return {rel for rel, mtime in meta["stamps"].items() if mtime == _RECUT != live.get(rel, _RECUT)}
 
 
 def _failures() -> dict[str, str]:
@@ -1196,7 +1217,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
         meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {}, "unread_pages": {},
-                "tokenizer": TOKENIZER_VERSION}
+                "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
         store = get_store(_index_name())
         if rebuild:  # a unit key of a rebuilt file would otherwise outlive the offset it names
@@ -1211,6 +1232,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         stamps: dict[str, float] = meta["stamps"]
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
+        code_at: dict[str, float] = meta.setdefault("code_at", {})  # code file -> its stamp when these rules cut it
+        nameless: dict[str, str] = meta.setdefault("no_parser", {})  # code file -> the grammar that could not be had, for `doctor`
         root = _root()
         sources: dict[str, str] = meta.setdefault("sources", {})  # note -> the file it is a part of; absent = itself
         # The stamp each note's source was read at (ADR-0181). Kept per note, not
@@ -1250,6 +1273,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 # here has it fifth (ADR-0181): `forget` drops them, as no
                 # offsets are the ones it would be embedded at
                 marked.add(rel)
+        marked |= _to_recut(meta, live)
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
@@ -1283,10 +1307,13 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 for old in units.get(rel, []):
                     if old not in keys:
                         store.remove(old)
-                for (off, part, _tf, _dl, title), key in zip(parts, keys):
-                    store.upsert(key, title, part)
+                for (_off, part, tf, _dl, title), key in zip(parts, keys):
+                    store.upsert(key, title, part, tf)
                 units[rel] = keys
-                stamps[rel] = mt
+                stamps[rel] = code_at[rel] = mt
+                nameless.pop(rel, None)
+                if parts and not any(title for *_rest, title in parts) and (grammar := missing_parser(rel)):
+                    nameless[rel] = grammar
                 changed += 1
                 continue
             else:
@@ -1313,6 +1340,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             stamps.pop(gone, None)
             skipped.pop(gone, None)
             units.pop(gone, None)
+            code_at.pop(gone, None)
+            nameless.pop(gone, None)
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
             _sections_file(gone).unlink(missing_ok=True)  # nor a deleted document its sections
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:
@@ -1565,6 +1594,16 @@ def _iso(ts: float) -> str:
     return _dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
 
 
+def _path_words(rel: str) -> str:
+    """What a code unit is found by besides its text: the file's name, three
+    times, and its three nearest folders. A function seldom says which part of
+    the program it is in, and its path does. Measured 2026-12-22 on semble's
+    queries, 32 repositories: file nDCG@10 +0.043 [+0.024, +0.066], and +0.018
+    with the name once."""
+    path = Path(rel)
+    return " " + " ".join([path.stem] * 3 + list(path.parent.parts[-3:]))
+
+
 # ---------------------------------------------------------------------------
 # 2. search
 # ---------------------------------------------------------------------------
@@ -1595,11 +1634,14 @@ _SECTION_LOCK = threading.Lock()
 # of a part (`_source_of`, `_lists_parts`), the page map of a PDF, `_code_units`
 # and the drop of a part's section under 3 tokens. Bump it with any change to
 # them or to the layout of an entry (`_store_sections`), or an entry made the
-# old way is served under the new rules (ADR-0181). A code unit also follows
+# old way is served under the new rules (ADR-0181). What a code file alone is
+# cut by has a number of its own, `_CODE_RULES`, so a new language leaves a
+# library of PDFs as it is. A code unit also follows
 # the tree-sitter grammar installed, which nothing here names, as the index's
 # own unit keys (`units` in the stamps) do not either: `silica-core index
 # --rebuild` drops both.
 _SECTION_RULES = 1
+_CODE_RULES = 2  # 2: fourteen more languages cut at their definitions (codeast.definitions), and `_path_words`
 
 
 def _sections_file(rel: str) -> Path:
@@ -1636,6 +1678,8 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
         # (silica-agent's engine does), and a note can be written back with its
         # old mtime. Hence the text's own length and hash.
         stored_key = [rel, stamp[1], TOKENIZER_VERSION, _SECTION_RULES, kind, len(text), _version(text)]
+        if kind == "code":
+            stored_key.append(_CODE_RULES)
         secs = _stored_sections(rel, stored_key, text)
         if secs is None:
             secs = _cut(rel, kind, text, pages)
@@ -1699,8 +1743,11 @@ def _cut(rel: str, kind: str, text: str, pages: list[dict]) -> list[tuple[int, s
     # paired interval across zero, and the section-stage arms traded file
     # recall for symbol precision without either clearing it.
     # docs/baseline/2026-09-11-title-boost.md.
+    path_terms = _tokens(_path_words(rel)) if kind == "code" else []
     for off, part, title in parts:
         tf = Counter(_tokens(part))
+        if kind == "code" and sum(tf.values()) >= 3:  # a bracket left between two functions is no hit for its file's name
+            tf.update(path_terms)
         if part_of and sum(tf.values()) < 3:  # a bare heading, as `_embed_units` leaves out of the vectors
             continue
         secs.append((off, part, tf, sum(tf.values()), title))
@@ -1740,7 +1787,7 @@ def _store_sections(rel: str, key: list, text: str, secs: list[tuple[int, str, C
         # pages, 7.8M characters) where level 6 is 2.4 MB at five times the
         # time to write, 0.10 s against 0.54 s (2026-11-28)
         raw = orjson.dumps({"key": key, "secs": [[off, len(part), title, tf] for off, part, tf, _dl, title in secs]})
-        _paths.atomic_write_bytes(_sections_file(rel), zlib.compress(raw, 1, wbits=31))
+        _paths.atomic_write_bytes(_sections_file(rel), zlib.compress(raw, 1, wbits=31), wait_until_on_disk=False)
     except (OSError, TypeError):
         # A folder that cannot hold it (read-only, full, removed by a rebuild
         # in another process) or a string JSON cannot encode (a path with
@@ -1755,7 +1802,7 @@ def silica_search(
     query: Annotated[str, Field(description="Concise question or description of the concept or behavior to find; preserve known names and identifiers")],
     folder: Annotated[str, Field(description="Only documents under this root-relative folder")] = "",
     k: Annotated[int, Field(description="Max hits")] = 5,
-    per_doc: Annotated[int, Field(description="Max sections per document")] = 2,
+    per_doc: Annotated[int | None, Field(description="Max sections per document; left out, 2, and for a PDF half of `k`")] = None,
     width: Annotated[int, Field(description="Characters in each hit's window")] = 600,
     queries: Annotated[list[str] | None, Field(description="More query groups, each ranked on its own and fused with `query` by rank: the concept in one, its identifiers in another")] = None,
     exclude: Annotated[list[str] | None, Field(description="Paths already read: their documents leave the ranking, so the hits are the next best and `unseen` counts what is left")] = None,
@@ -1785,7 +1832,7 @@ def silica_search(
     return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop)
 
 
-def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int = 2, width: int = 600,
+def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = None, width: int = 600,
                 queries: list[str] | None = None, exclude: list[str] | None = None,
                 within: list[str] | None = None, prop: list[str] | None = None) -> dict:
     """`silica_search` with an allow-list. Kept apart so the MCP tool's
@@ -1834,7 +1881,7 @@ def _both(passing: frozenset[str], permitted: Callable[[str], bool]) -> Callable
     return lambda key: key in passing and permitted(key)
 
 
-def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: list[str] | None,
+def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, queries: list[str] | None,
             live: dict[str, float], unextracted: list[str], refused: dict[str, str], exclude: list[str] | None,
             within: list[str] | None, passing: frozenset[str] | None) -> dict:
     """`passing`, the notes a filter by property lets through, narrows what
@@ -1849,7 +1896,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # The dense leg is the user's call, made at index time, not the caller's:
     # it runs whenever the vectors are there and the query may go to the
     # endpoint; otherwise the reply says why and the search stays lexical.
-    from silica_core import embeddings
+    from silica_core import codewords, embeddings
     warm = embeddings.warmup_state()
     leg: dict[str, Any]
     if not embeddings.enabled():  # first: a warm-up with no embedder builds the words' index alone
@@ -1886,7 +1933,9 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
         read_at.get(r) != mt for r, mt in meta.get("stamps", {}).items() if r.lower().endswith(".md"))
     if warm["state"] != "warming" and (
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
-            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))):
+            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))
+            # however many: a unit is found by where it starts, and none starts where the older cut put it
+            or _to_recut(meta, live)):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
         meta = _load_meta()
@@ -1899,6 +1948,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # so none of them can reach a document outside the list by a missed rename.
     store: LexicalStore | ScopedStore = (
         get_store(_index_name()) if unit_allowed is None else get_store(_index_name()).within(unit_allowed))
+    is_code = functools.cache(_is_code)  # asked of every unit ranked: 35,000 of them in 2,900 files
     group_terms = [set(_tokens(q)) for q in groups]
     idf = store.idf(set().union(*group_terms))
     known = {t: v for t, v in idf.items() if v is not None}
@@ -1917,7 +1967,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
     # folder of .docx contracts read `docs 0, unconverted 0`: an absence the
     # search had no right to imply (survey card C1, silica-agent's docs).
     unread = [r for r in _unread_rows(scope, unextracted, refused, allowed) if passing is None or r["path"] in passing]
-    docs = {_split_key(p)[0] for p in store.paths() if _paths.in_folder(p, scope)}
+    docs = {_split_key(p)[0] for p in store.paths() if not scope or _paths.in_folder(p, scope)}
     # The pages of a ranked document that never rank, in `silica_files`' shape: once a source, as there.
     partly = {meta.get("sources", {}).get(p, p): n for p, n in meta.get("unread_pages", {}).items() if p in docs}
     visible = {
@@ -1954,12 +2004,14 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             # the dense ranking at the store's granularity: a note by its best
             # section, a code file unit by unit, so the fusion ranks like keys
             best: dict[str, float] = {}
+            covered: set[str] = set()
             for (r, o), c in dense_secs.items():
-                dk = f"{r}#{o}" if _is_code(r) else r
-                if c > best.get(dk, -2.0) and _paths.in_folder(dk, scope):
+                dk = f"{r}#{o}" if is_code(r) else r
+                if c > best.get(dk, -2.0) and (not scope or _paths.in_folder(dk, scope)):
                     best[dk] = c
+                    covered.add(r)
             dense_docs = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
-            leg["docs"] = len({_split_key(dk)[0] for dk in best})
+            leg["docs"] = len(covered)
     fuse = hybrid or len(groups) > 1
     # A note that is a part of a file counts as that file wherever the search
     # says "document": the ranking, the pool and the per-document limit
@@ -2013,9 +2065,31 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             gone |= {_split_key(p)[0] for p in ms if p not in kept}  # what left, not what was named
             members[s] = kept
         ranked_sources = [s for s in ranked_sources if members[s]]
+    # In code a source is one function, so code has places of its own: beside
+    # whole notes it took them all, and with fourteen languages more cut by
+    # function the note a heading came from was in the first five for 0.84 of
+    # 337 headings, 0.93 before and with this (29 repositories, 2026-12-22).
+    # One file can hold every place of code too, a file named in the question
+    # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
+    # they go on until they span `k` files
+    pooled: list[str] = []
+    files: set[str] = set()  # of the pooled units
+    code_places, note_places = max(5 * k, 10), _pool(k)
+    for s in ranked_sources:
+        if code_places <= 0 and note_places <= 0 and len(files) >= k:
+            break
+        rel = _split_key(s)[0]
+        if not is_code(rel):
+            if note_places > 0:
+                pooled.append(s)
+            note_places -= 1
+        elif code_places > 0 or (len(files) < k and rel not in files):
+            pooled.append(s)
+            files.add(rel)
+            code_places -= 1
     # a pooled source scores as its best note and matches every term any of its notes does
     top = [(s, max(lex.get(p, (0.0, set()))[0] for p in members[s]),
-            set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in ranked_sources[: _pool(k)]]
+            set().union(*(lex.get(p, (0.0, set()))[1] for p in members[s]))) for s in pooled]
     dense = dict(dense_docs)  # a document's best section cosine, for `documents`
     text_all = " ".join(groups)
     weights = store.query_idf(_query_terms(text_all))
@@ -2066,6 +2140,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
                 per_group[gi].append((bm25(tf, dl, mg), key))
     if not fuse:
         order = sorted(scored, key=lambda key: (-scored[key][0], key[0], key[1]))
+        fused_secs = _rrf([order])
     else:
         sec_lists: list[list[Any]] = [[key for _s, key in sorted(g, key=lambda x: (-x[0], x[1]))] for g in per_group]
         if hybrid:
@@ -2073,12 +2148,43 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
                                                         key=lambda kv: (-kv[1], kv[0]))])
         fused_secs = _rrf(sec_lists)
         order = sorted(fused_secs, key=lambda key: (-fused_secs[key], key[0], key[1]))
+    # Code changes places with code alone: ordered with the notes, a note was
+    # first for 0.34 of the questions it answers, against 0.81 (2026-12-22).
+    # The places are those `per_doc` lets a unit be shown at, as many in any
+    # order; the units past it go last, where the loop below leaves them out
+    code = {key: fused_secs[key] for key in order if _is_code(key[0])}
+    if code and hybrid and embeddings._local_model():
+        if why := codewords.unavailable():
+            leg = {**leg, "code_words": why}
+        else:  # counted twice: with one vote the gain on code was 0.030, with two 0.036 (32 repositories, 2026-12-22)
+            learned = dict(zip(code, codewords.scores(text_all, [scored[key][1] + _path_words(key[0]) for key in code])))
+            for key, vote in _rrf([sorted((key for key in code if learned[key]), key=lambda key: (-learned[key], key))]).items():
+                code[key] += 2 * vote
+
+    def within_per_doc(units: list[tuple[str, int]]) -> list[tuple[str, int]]:
+        shown: Counter = Counter()
+        kept = []
+        for key in units:
+            shown[key[0]] += 1
+            if shown[key[0]] <= (_sections_shown(key[0], k) if per_doc is None else per_doc):
+                kept.append(key)
+        return kept
+
+    ordered_code = _code_ordered(code, {key: scored[key][3] for key in code}, groups)
+    places, to_show = set(within_per_doc(list(code))), within_per_doc(ordered_code)
+    in_order, shown_code = iter(to_show), set(to_show)
+    every_unit = iter(ordered_code)  # what the reranker reads: `per_doc` cuts the order it makes, not what it is sent
+    to_rerank = [next(every_unit) if key in code else key for key in order]
+    order = [next(in_order) if key in code else key for key in order if key in places or key not in code]
+    order += [key for key in ordered_code if key not in shown_code]
     from silica_core import rerank
     rerank_leg: dict[str, Any] | None = None  # off, the reply has no `rerank` key: byte for byte the one before the pass
     rerank_scores: dict[tuple[str, int], float] = {}
     if rerank.enabled():
-        order, rerank_leg, rerank_scores = _reranked(query, order, max(k, CONFIG.rerank_pool), scored, text_all,
-                                                     weights)
+        reranked, rerank_leg, rerank_scores = _reranked(query, to_rerank, max(k, CONFIG.rerank_pool), scored, text_all,
+                                                        weights)
+        if rerank_leg["ran"]:
+            order = reranked
     hits: list[dict] = []
     seen: dict[str, int] = {}
     versions: dict[str, str] = {}  # the hash silica_read checks, from the text already in hand
@@ -2104,7 +2210,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
                     copies.setdefault(taken[dl][fingerprint], []).append({"path": path, "section": title})
                 continue
         doc = sources.get(path, path)  # two parts of one book are two sections of one document
-        if seen.get(doc, 0) >= per_doc:
+        if seen.get(doc, 0) >= (_sections_shown(path, k) if per_doc is None else per_doc):
             not_copies.add(path)
             if not _is_code(path):
                 held_back.setdefault(lengths[key], set()).add(_fingerprint(part))
@@ -2148,6 +2254,7 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
         hits[i]["same_text"] = named[:_SAME_TEXT_NAMED]
         if len(named) > _SAME_TEXT_NAMED:  # a section every note has from one template would fill the reply
             hits[i]["same_text_count"] = len(named)
+    excluded_keys = set(left)
     return {"root": str(_root()), "query": query, **({"queries": groups[1:]} if len(groups) > 1 else {}),
             "hits": hits,
             # the first k of the ranking plus any document a hit came from lower
@@ -2162,7 +2269,8 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             # notes, not sources: what matched at all, and what a call with
             # `exclude` can still page through, parts of a shown book included
             "candidates": sum(len(ms) for ms in members.values()),
-            **_unseen([(p, *lex.get(p, (0.0, set()))) for ms in members.values() for p in ms if p not in unshowable],
+            # only what matched a word: the vectors rank every other section too, and none of those reaches the bar
+            **_unseen([(p, *found) for p, found in lex.items() if p not in unshowable and p not in excluded_keys],
                       hits, known, mass, copied - not_copies),
             **({"excluded": len(gone)} if exclude else {}),
             "terms_absent": absent,
@@ -2173,6 +2281,15 @@ def _search(query: str, scope: str, k: int, per_doc: int, width: int, queries: l
             **({"rerank": rerank_leg} if rerank_leg else {}),
             # the counts (notes, pending, stale paths) are the whole root's
             "index": {"state": state["state"]} if scoped else state}
+
+
+def _sections_shown(path: str, k: int) -> int:
+    """How many sections of one document `k` hits hold when the caller does
+    not say. A long PDF answers over several pages: at half of `k` page
+    nDCG@10 went from 0.486 to 0.578 on 498 questions over 29 PDFs, and with
+    no limit a question about two documents lost one of them (2026-12-22).
+    Notes and code were not measured and stay at two."""
+    return max(2, math.ceil(k / 2)) if path.lower().endswith(".pdf") else 2
 
 
 _SAME_TEXT_NAMED = 5

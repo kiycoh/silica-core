@@ -42,7 +42,8 @@ dependencies = [
   # no silica in the picture, and 0.25.2 walks the same files clean. Every
   # language pack version is affected, so the ceiling is on tree-sitter.
   "tree-sitter>=0.25,<0.26",
-  "tree-sitter-language-pack>=1.13",
+  # 2.x has no `get_parser` at its top: every function would go unnamed.
+  "tree-sitter-language-pack>=1.13,<2",
   # PDF text layer (BSD-3/Apache-2.0, one ~3 MB wheel). Scans need mineru,
   # installed separately and called as a command.
   "pypdfium2>=5",
@@ -57,7 +58,8 @@ connect = ["websockets>=16.0"]
 mcp = ["mcp>=1.0,<2"]
 # The dense leg without an endpoint: a static model2vec model (~30 MB, no torch,
 # no ONNX) and numpy for the dot products. `SILICA_EMBEDDING_MODEL=model2vec/<id>`.
-dense = ["model2vec>=0.5", "numpy>=1.26"]
+# The last three load the word table of codewords.py; model2vec brings them too.
+dense = ["model2vec>=0.5", "numpy>=1.26", "huggingface-hub>=0.20", "safetensors>=0.4", "tokenizers>=0.20"]
 all = ["silica-core[connect,mcp,dense]"]
 
 [project.scripts]
@@ -166,6 +168,6 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 # The [dense] extra's array library ships stubs written for 3.12+ (`type`
 # statements), and this gate type-checks as 3.11: found, not followed.
-module = ["numpy", "numpy.*", "model2vec", "model2vec.*"]
+module = ["numpy", "numpy.*", "model2vec", "model2vec.*", "safetensors.*", "tokenizers", "huggingface_hub"]
 follow_imports = "skip"
 ignore_missing_imports = true
