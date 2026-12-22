@@ -50,6 +50,14 @@ def test_a_search_never_goes_to_the_network(monkeypatch, tmp_path):
     assert [options["local_files_only"] for options in asked] == [True]
 
 
+def test_a_table_never_downloaded_is_said_in_the_users_terms(monkeypatch, tmp_path):
+    pytest.importorskip("huggingface_hub")
+    monkeypatch.setattr(codewords, "_table", REAL_TABLE)
+    monkeypatch.setattr(codewords, "_loaded", None)
+    monkeypatch.setattr(codewords, "_MODEL", "minishlab/never-downloaded")
+    assert codewords.unavailable() == "not downloaded yet: `silica-core index --embed` does it"
+
+
 def test_a_fetch_that_hangs_is_left_behind_and_a_later_one_is_used(monkeypatch):
     import threading
     release, state = threading.Event(), {"table": "not in the cache"}

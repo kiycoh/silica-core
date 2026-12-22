@@ -62,6 +62,8 @@ def _table() -> _Table | str:
             _loaded = _Table(tokenizer, [dict(zip(pieces[a:b], weights[a:b])) for a, b in zip(starts, starts[1:])],
                              settings["k1"], settings["length_exponent"])
         except Exception as e:  # no extra, never fetched, a file cut short: the search goes on without
+            if type(e).__name__ == "LocalEntryNotFoundError":  # the hub's own words advise its programmers
+                return "not downloaded yet: `silica-core index --embed` does it"
             return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
     return _loaded
 
