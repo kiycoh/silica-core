@@ -174,13 +174,13 @@ def test_whoever_builds_the_vectors_of_code_fetches_the_table(root, monkeypatch)
     monkeypatch.setattr(codewords, "fetch", fetch)
     monkeypatch.chdir(CONFIG.vault_path)  # the CLI indexes the folder it is run in, with code when it is a repository
     subprocess.run(["git", "init", "-q"], check=True)
-    cli.main(["index", "--embed"])
+    cli.main(["--vault", CONFIG.vault_path, "index", "--embed"])
     assert fetched == [1]
     Engine(CONFIG.vault_path, EngineSettings.from_env()).build_index(embed=True)
     assert fetched == [1, 1]
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts: 1 / 0)
     assert "error" in Engine(CONFIG.vault_path, EngineSettings.from_env()).build_index(embed=True, rebuild=True)
-    cli.main(["index", "--embed", "--rebuild"])
+    cli.main(["--vault", CONFIG.vault_path, "index", "--embed", "--rebuild"])
     assert fetched == [1, 1], "a build that failed says so at once"
     monkeypatch.setattr(CONFIG, "index_code", False)
     embeddings.fetch_code_words()
