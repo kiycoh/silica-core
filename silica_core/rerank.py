@@ -37,6 +37,10 @@ _TIMEOUT_S = 10.0
 _off = ""
 
 
+class TooLong(ValueError):
+    """The server refused the whole request: one question and passage hold more tokens than it takes in a pass."""
+
+
 def enabled() -> bool:
     return bool(CONFIG.rerank_base_url.strip())
 
@@ -55,6 +59,8 @@ def _post(url: str, body: dict) -> Any:
 
     # trust_env: httpx would send even 127.0.0.1 to HTTP_PROXY, and only this machine may read the passages
     r = httpx.post(url, json=body, timeout=_TIMEOUT_S, trust_env=False)
+    if r.is_error and "too large to process" in r.text:  # llama-server's words, as embeddings._post reads them
+        raise TooLong(r.text[:200])
     r.raise_for_status()
     return r.json()
 
