@@ -13,8 +13,9 @@ for llama-server and any Jina-compatible server alike.
 
 Loopback only, with no consent path like the embeddings' one: those send a
 note once at index time, this would send the query and up to
-`SILICA_RERANK_POOL` windows of the user's notes on every search. A
-non-loopback base is refused before anything is sent, and the reply says so.
+`SILICA_RERANK_POOL` sections of the user's files, one window of each and up
+to two windows of each PDF page, on every search. A non-loopback base is
+refused before anything is sent, and the reply says so.
 
 The windowing lives in kernel/recall/rerank.py; this module is only the
 client, because the kernel makes no network call (pyproject's import-linter
@@ -28,9 +29,11 @@ from urllib.parse import urlsplit
 from silica_core.config import CONFIG
 from silica_core.embeddings import _LOCAL_HOSTS
 
-# A search waits on this call. A pool of 20 windows of 800 characters is
-# ~5k tokens; past 10 s the reranker is treated as down and the fused order
-# is served, so a stuck server slows each search by 10 s at most.
+# A search waits on this call. A pool of 20 is 20 windows of 800 characters,
+# about 5k tokens, or up to 40 when all are pages of PDFs; past 10 s the
+# reranker is treated as down and the fused order is served, so a stuck server
+# slows each search by 10 s at most. A processor alone is past it with 20
+# already: 15.6 s, and 27.7 for 35 or 36 (i9-14900HX, 8 threads, 2026-12-22).
 _TIMEOUT_S = 10.0
 # Why the pass is off in this process: one that timed out is not asked again,
 # or a machine too slow for it would pay the 10 s at every search.

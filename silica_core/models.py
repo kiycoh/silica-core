@@ -62,7 +62,7 @@ class Model(NamedTuple):
     needs_mib: int  # of GPU memory
     flags: tuple[str, ...]
     path: str
-    trial: tuple[dict, ...]  # the largest request a search or a build makes, then one of each size (_each_size)
+    trial: tuple[dict, ...]  # a request that fills the server's batch, then one of each size (_each_size)
 
 
 # A bNNNN build: llama.cpp's stable releases carry no binaries (v1.1.1, 2026-12-04).
