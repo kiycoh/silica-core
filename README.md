@@ -114,7 +114,7 @@ in. The Claude Code plugin alone puts no `silica-core` on your `PATH`: write
 | `silica-core index --embed` | also makes the vectors of the sections, with the model `SILICA_EMBEDDING_MODEL` names. For an endpoint on another machine, `--allow-remote` lets the text leave this one, and is remembered for that host | unset the variable; for the permission, delete `~/.silica/embedding_consent.json` |
 | `silica-core index --prune` | lists the indexes whose folder is gone and deletes nothing. `--prune --yes` deletes what it lists, `--prune --json` prints the list as JSON | `silica-core index` in the folder builds it again |
 | `silica-core import <file>` | writes the text of a PDF or an office file into a `.md` beside it; with MinerU, scans and images too | delete the `.md` |
-| `silica-core doctor` | checks this install and this folder: index, embedder, reranker, what it can convert. `--json` for a script | |
+| `silica-core doctor` | checks this install and this folder: index, embedder, reranker, parsers, what it can convert. `--json` for a script | |
 | `silica-core models install` | downloads an embedder and a reranker for an NVIDIA GPU or an Apple Silicon Mac, about 980 MB, and turns them on | [Turn them off](#turn-them-off-or-remove-them) |
 | `silica-core mcp` | the MCP server, which your client starts. `--retrieval local-hybrid` uses [the models on this machine](#the-models-on-your-gpu), `--extended` adds the wikilink tools | |
 | `silica-core repl` | a small agent over the same tools, in the terminal. It needs `SILICA_MODEL` | |
