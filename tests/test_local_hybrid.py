@@ -236,3 +236,26 @@ def test_a_missing_model_fails_the_warm_up_not_the_first_search(root, monkeypatc
     embeddings.warm_up().join(10)
     assert embeddings.warmup_state() == {"retrieval": "local-hybrid", "state": "failed",
                                          "hint": "model2vec models need the [dense] extra"}
+
+
+def test_a_static_model_on_disk_is_not_asked_of_the_hub_again(monkeypatch):
+    """With packets dropped the first search took 139 s, the model in the cache."""
+    from silica_core import embeddings
+    from silica_core.config import CONFIG
+    model2vec = pytest.importorskip("model2vec")
+    asked: list[bool] = []
+
+    class Model:
+        @classmethod
+        def from_pretrained(cls, _name, force_download=True):
+            asked.append(force_download)
+            if broken and not force_download:
+                raise FileNotFoundError("model.safetensors")  # a download that was cut short
+            return "model"
+
+    monkeypatch.setattr(model2vec, "StaticModel", Model)
+    monkeypatch.setattr(CONFIG, "embedding_model", embeddings.POTION)
+    for broken, calls in ((False, [False]), (True, [False, True])):
+        asked.clear()
+        monkeypatch.setattr(embeddings, "_M2V", None)
+        assert embeddings._static_model() == "model" and asked == calls
