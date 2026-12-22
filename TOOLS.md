@@ -150,7 +150,14 @@ where no parser applies), each unit a document to BM25 and a vector to the
 dense leg: the hit's `section` is the qualified symbol, `span` its first and
 last line, and `silica_read(path, section=<symbol>)` serves the body. A
 name defined more than once in a file (two `impl` blocks of one Rust type)
-is refused there: read the hit's `span` by lines instead. A PDF's section is a page (its text layer has
+is refused there: read the hit's `span` by lines instead. Where notes and
+code are searched together each has candidates of its own (3 x `k` documents, 5
+x `k` units, 10 at least), so a folder's functions do not crowd its notes out.
+The units found are then put in order: a definition of an identifier in the
+question first, a file with several matching units up, tests and examples
+last unless asked for. With the static model (`dense`), learned word weights
+(`shimmer`, 1.5 MB, English) vote on that order too. Units change places with
+units alone: a note stays where its own rank put it. A PDF's section is a page (its text layer has
 no headings), so on a PDF hit widen `width` (1200-1500) rather than reading
 the page: five 1500-char windows cost 60% less than five page reads
 (measured 2026-09-09).
@@ -394,7 +401,8 @@ the vectors are there, and `dense` in the reply says so — `{"state":
 "ready", "docs": n}`, the documents in scope it covered — or why it did not
 run while the search stayed lexical. With `"code_words"` it ran, but the
 table of learned word weights that also orders the code could not be had, and
-why. The states: `off` (no embedder named, or, under
+why: `silica-core index --embed`, or the server's next start, downloads it,
+and a search never does. The states: `off` (no embedder named, or, under
 `--retrieval local-hybrid`, a folder of documents without those models: the first reply of a session then
 says in `hint` how to add them),
 `warming` (the server's warm-up is building them: `silica-core mcp --retrieval
@@ -435,7 +443,7 @@ with `{model, query, documents, top_n}`; `SILICA_RERANK_MODEL`, default
 `bge-reranker-v2-m3`). It reorders the first `SILICA_RERANK_POOL` (default
 20, never fewer than `k`) of the fused sections, each sent as `<stem> ›
 <heading>` and its 800-character window densest in the query's words, and
-`per_doc` and `k` then cut the new order. Only order and selection change:
+`per_doc` and `k` then cut the new order. It has the last word on code as well. Only order and selection change:
 each hit's `score`, `matched_terms`, `coverage` and the reply's
 `terms_absent` read as without it, and a reranked hit carries
 `rerank_score`. The reply's `rerank` says `{"ran": true, "model", "pool"}`,

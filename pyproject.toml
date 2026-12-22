@@ -57,7 +57,8 @@ connect = ["websockets>=16.0"]
 mcp = ["mcp>=1.0,<2"]
 # The dense leg without an endpoint: a static model2vec model (~30 MB, no torch,
 # no ONNX) and numpy for the dot products. `SILICA_EMBEDDING_MODEL=model2vec/<id>`.
-dense = ["model2vec>=0.5", "numpy>=1.26"]
+# The last three load the word table of codewords.py; model2vec brings them too.
+dense = ["model2vec>=0.5", "numpy>=1.26", "huggingface-hub>=0.20", "safetensors>=0.4", "tokenizers>=0.20"]
 all = ["silica-core[connect,mcp,dense]"]
 
 [project.scripts]

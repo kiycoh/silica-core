@@ -593,7 +593,7 @@ inside a session. On an older client, add the marketplace first:
 3. Press **Index** above the prompt, or type `/silica-init`. Nothing is
    indexed until you do.
 4. Ask a question about the folder. Claude searches it with `silica_search`.
-   In a folder whose code is indexed the server downloads a small model the
+   In a folder whose code is indexed the server downloads two small models the
    first time, and until the vectors are built the search is lexical and its
    replies say `dense: warming`. In a folder of documents it searches by words
    alone, until you [install the models](#the-models-on-your-gpu).

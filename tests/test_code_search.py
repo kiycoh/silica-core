@@ -320,3 +320,28 @@ def test_functions_do_not_crowd_a_note_out(root, tmp_path):
         (tmp_path / "retry" / f"retry_{n}.py").write_text(f"def custom_retry_{n}(retry):\n    return retry\n", encoding="utf-8")
     root.build_index()
     assert "guide.md" in [h["path"] for h in root.search("Custom retry")["hits"]]
+
+
+def test_a_note_keeps_its_place_though_a_file_has_its_two(root, tmp_path):
+    """`a.py` holds the first three places and shows two of them, so the note
+    was third; reordered, its third unit no longer stood before the note."""
+    (tmp_path / "a.py").write_text("".join(f"def retry_{n}(retry):\n    return retry, retry, retry\n\n\n" for n in range(3)), encoding="utf-8")
+    (tmp_path / "guide.md").write_text("# Retry\n\nA retry, and what the guide says of it at some length, in words of its own.\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text("def sendRequest(value):\n    first = value\n    second = first\n    return retry(second), first, value\n", encoding="utf-8")
+    root.build_index()
+    from silica_core.kernel.code import codeorder
+    real = codeorder.ordered
+    for question in ("retry", "retry sendRequest"):
+        hits = [h["path"] for h in root.search(question, k=5)["hits"]]
+        root._code_ordered = lambda scores, titles, questions: list(scores)
+        try:
+            as_ranked = [h["path"] for h in root.search(question, k=5)["hits"]]
+        finally:
+            root._code_ordered = real
+        assert hits.index("guide.md") == as_ranked.index("guide.md"), (question, hits, as_ranked)
+
+
+def test_a_k_below_one_does_not_open_the_whole_folder(root, tmp_path):
+    (tmp_path / "many.py").write_text("".join(f"def retry_{n}(retry):\n    return retry\n\n\n" for n in range(60)), encoding="utf-8")
+    root.build_index()
+    assert len(root.search("retry", k=-1, per_doc=99)["hits"]) <= 20

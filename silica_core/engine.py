@@ -250,8 +250,12 @@ class Engine:
         new Engine on another root is constructed meanwhile; a change of
         embedder, index or PDF reader raises `EngineBusy` until it ends."""
         with self._entered(building=True):
-            return core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
-                                    progress=progress)
+            built = core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
+                                     progress=progress)
+            if embed:
+                from silica_core import embeddings
+                embeddings.fetch_code_words()
+            return built
 
     def index_inventory(self) -> dict:
         """What the index holds per file: `stamps` (path -> mtime indexed),

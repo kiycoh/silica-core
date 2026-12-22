@@ -237,7 +237,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "index":
         if a.yes or a.json:
             p.error("--yes and --json go with --prune")
-        return _emit(core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote))
+        built = core.build_index(rebuild=a.rebuild, embed=a.embed, allow_remote=a.allow_remote)
+        if a.embed:
+            from silica_core import embeddings
+            embeddings.fetch_code_words()
+        return _emit(built)
     if a.cmd == "repl":
         from silica_core.repl import main as repl_main
         return repl_main()

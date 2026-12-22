@@ -227,6 +227,12 @@ def retry_warm_up() -> None:
         warm_up()
 
 
+def fetch_code_words() -> None:
+    """The table that orders the code, for whoever has just built the vectors."""
+    if _local_model() and CONFIG.index_code:
+        codewords.fetch()
+
+
 def warm_up() -> threading.Thread:
     """Build the index, then its vectors, in a background thread: lexical
     search serves as soon as the first phase lands (`wait_vectors` apart), `dense` says
@@ -254,8 +260,7 @@ def warm_up() -> threading.Thread:
             _LEXICAL.set()
             if _local_model():
                 _static_model()  # loaded, or fetched, now: `ready` promises the first query no wait and no surprise
-                if CONFIG.index_code:
-                    codewords.unavailable()  # the same for its table; without it a search goes on, and says so
+                codewords.unavailable()  # the same for its table, when it is on disk
             else:
                 models.wait_first_answer(CONFIG.embedding_base_url)  # or a build at a starting server fails for the session
             out = core.build_index(embed=True)
@@ -270,6 +275,8 @@ def warm_up() -> threading.Thread:
         finally:
             _LEXICAL.set()
             _SETTLED.set()
+        if _MODE["state"] == "ready":
+            fetch_code_words()  # after `ready`: the search goes without until it lands
 
     _forget_wait()
     _MODE.pop("hint", None)

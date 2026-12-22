@@ -52,5 +52,20 @@ def test_tests_and_examples_come_after_the_code_unless_they_are_asked_for():
     assert _ordered(units, "how requests are retried")[0] == "src/latest.py:newest"
 
 
+def test_a_file_name_or_a_version_names_no_symbol():
+    units = _units("openapi.py:schema", "request.py:Request.json")
+    for question in ("openapi.json", "config.json", "setup.py"):
+        assert _ordered(units, question)[0] == "openapi.py:schema", question
+    units = _units("release.py:notes", "two.py:2")
+    assert _ordered(units, "v1.2")[0] == "release.py:notes"
+
+
+def test_only_what_tests_are_called_counts_as_a_test():
+    for path in ("tls/CipherSuite.go", "ast/TypeSpec.ts"):
+        assert _ordered(_units(f"{path}:pick", "src/client.py:send"), "how is it chosen")[0] == f"{path}:pick", path
+    for path in ("Tests/Retry.swift", "Test/Retry.cs", "RetrySpec.kt", "RetrySuite.scala"):
+        assert _ordered(_units(f"{path}:retry", "src/client.py:send"), "how is it sent")[0] == "src/client.py:send", path
+
+
 def test_nothing_ranked_is_nothing_ordered():
     assert ordered({}, {}, ["anything"]) == []

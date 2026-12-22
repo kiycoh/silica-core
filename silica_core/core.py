@@ -2063,9 +2063,10 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     # above all (`_path_words`), and `per_doc` then leaves most of `k` empty:
     # they go on until they span `k` files
     code_sources = [s for s in ranked_sources if _is_code(_split_key(s)[0])]
-    pool = set(code_sources[: 5 * k])
+    code_places = max(5 * k, 10)
+    pool = set(code_sources[:code_places])
     files = {_split_key(s)[0] for s in pool}
-    for s in code_sources[5 * k:]:
+    for s in code_sources[code_places:]:
         if len(files) >= k:
             break
         if (rel := _split_key(s)[0]) not in files:
@@ -2135,7 +2136,9 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
         fused_secs = _rrf(sec_lists)
         order = sorted(fused_secs, key=lambda key: (-fused_secs[key], key[0], key[1]))
     # Code changes places with code alone: ordered with the notes, a note was
-    # first for 0.34 of the questions it answers, against 0.81 (2026-12-22)
+    # first for 0.34 of the questions it answers, against 0.81 (2026-12-22).
+    # The places are those `per_doc` lets a unit be shown at, as many in any
+    # order; the units past it go last, where the loop below leaves them out
     code = {key: fused_secs[key] for key in order if _is_code(key[0])}
     if code and hybrid and embeddings._local_model():
         if why := codewords.unavailable():
@@ -2144,8 +2147,21 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             learned = dict(zip(code, codewords.scores(text_all, [scored[key][1] + _path_words(key[0]) for key in code])))
             for key, vote in _rrf([sorted((key for key in code if learned[key]), key=lambda key: (-learned[key], key))]).items():
                 code[key] += 2 * vote
-    in_order = iter(_code_ordered(code, {key: scored[key][3] for key in code}, groups))
-    order = [next(in_order) if key in code else key for key in order]
+
+    def within_per_doc(units: list[tuple[str, int]]) -> list[tuple[str, int]]:
+        shown: Counter = Counter()
+        kept = []
+        for key in units:
+            shown[key[0]] += 1
+            if shown[key[0]] <= (_sections_shown(key[0], k) if per_doc is None else per_doc):
+                kept.append(key)
+        return kept
+
+    ordered_code = _code_ordered(code, {key: scored[key][3] for key in code}, groups)
+    places, to_show = set(within_per_doc(list(code))), within_per_doc(ordered_code)
+    in_order, shown_code = iter(to_show), set(to_show)
+    order = [next(in_order) if key in code else key for key in order if key in places or key not in code]
+    order += [key for key in ordered_code if key not in shown_code]
     from silica_core import rerank
     rerank_leg: dict[str, Any] | None = None  # off, the reply has no `rerank` key: byte for byte the one before the pass
     rerank_scores: dict[tuple[str, int], float] = {}

@@ -10,11 +10,13 @@ In code only: the table is English, and notes may be in any language.
 
 The scoring is the one model2vec's `SparseStaticModel` documents, on the pooled
 units alone; that class needs scipy (110 MB) and this needs what the [dense]
-extra already brings. The 1.5 MB are downloaded once, at a fixed revision."""
+extra already brings. The 1.5 MB are downloaded once, at a fixed revision, by
+what builds the vectors (`fetch`): a search reads what is on disk and never
+waits for a network, since it holds the index's lock."""
 from __future__ import annotations
 
-import functools
 import math
+import threading
 from collections import Counter
 from typing import Any, NamedTuple
 
@@ -30,29 +32,54 @@ class _Table(NamedTuple):
     length_exponent: float
 
 
-@functools.cache
+_loaded: _Table | None = None
+FETCH_WAIT_S = 30.0  # with packets dropped the download gave up after 394 s
+
+
+def _files(**options: Any) -> list[str]:
+    from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
+    return [hf_hub_download(_MODEL, name, revision=_REVISION, **options)
+            for name in ("config.json", "model.safetensors", "tokenizer.json")]
+
+
 def _table() -> _Table | str:
-    """The table, or why there is none: asked once a process, so that a
-    machine with no network waits for it once and not at every search."""
+    """The table as it is on disk, or why there is none."""
+    global _loaded
+    if _loaded is None:
+        try:
+            import json
+            from pathlib import Path
+
+            from safetensors.numpy import load_file  # type: ignore[import-not-found]
+            from tokenizers import Tokenizer  # type: ignore[import-not-found]
+
+            config, model, words = _files(local_files_only=True)
+            arrays, settings = load_file(model), json.loads(Path(config).read_text(encoding="utf-8"))
+            starts, pieces, weights = (arrays[f"embeddings.{name}"].tolist() for name in ("indptr", "indices", "data"))
+            tokenizer = Tokenizer.from_file(words)
+            tokenizer.no_truncation()
+            tokenizer.no_padding()
+            _loaded = _Table(tokenizer, [dict(zip(pieces[a:b], weights[a:b])) for a, b in zip(starts, starts[1:])],
+                             settings["k1"], settings["length_exponent"])
+        except Exception as e:  # no extra, never fetched, a file cut short: the search goes on without
+            return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+    return _loaded
+
+
+def _download() -> None:
     try:
-        import json
-        from pathlib import Path
+        _files(force_download=True)  # asked only when what is on disk does not load
+    except Exception:
+        pass  # the next search says why it has no table
 
-        from huggingface_hub import hf_hub_download  # type: ignore[import-not-found]
-        from safetensors.numpy import load_file  # type: ignore[import-not-found]
-        from tokenizers import Tokenizer  # type: ignore[import-not-found]
 
-        config, model, words = (hf_hub_download(_MODEL, name, revision=_REVISION)
-                                for name in ("config.json", "model.safetensors", "tokenizer.json"))
-        arrays, settings = load_file(model), json.loads(Path(config).read_text(encoding="utf-8"))
-        starts, pieces, weights = (arrays[f"embeddings.{name}"].tolist() for name in ("indptr", "indices", "data"))
-        tokenizer = Tokenizer.from_file(words)
-        tokenizer.no_truncation()
-        tokenizer.no_padding()
-        return _Table(tokenizer, [dict(zip(pieces[a:b], weights[a:b])) for a, b in zip(starts, starts[1:])],
-                      settings["k1"], settings["length_exponent"])
-    except Exception as e:  # no extra, no network, a file cut short: the search goes on without
-        return f"{type(e).__name__}: {e}"
+def fetch() -> None:
+    """Download the table where it is missing, waiting `FETCH_WAIT_S` at most:
+    the download goes on behind, and the first search after it ends uses it."""
+    if unavailable():
+        thread = threading.Thread(target=_download, name="silica-code-words", daemon=True)
+        thread.start()
+        thread.join(FETCH_WAIT_S)
 
 
 def unavailable() -> str | None:
@@ -69,7 +96,8 @@ def scores(question: str, texts: list[str]) -> list[float]:
     codes = table.codes
 
     def pieces(text: str) -> Counter[int]:
-        return Counter(table.tokenizer.encode(text[:_LONGEST_UNIT], add_special_tokens=False).ids)
+        text = text[:_LONGEST_UNIT].encode("utf-8", "replace").decode()  # the tokenizer refuses half a character
+        return Counter(table.tokenizer.encode(text, add_special_tokens=False).ids)
 
     asked = {piece: math.sqrt(n) * codes[piece].get(piece, 0.0) for piece, n in pieces(question).items()}
     out = []

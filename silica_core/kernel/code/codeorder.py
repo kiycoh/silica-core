@@ -12,24 +12,28 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from silica_core.kernel.code.codeast.base import read_as_code
+
 Key = tuple[str, int]  # a unit: its file, and where in it the unit starts
 
 _QUALIFIED = re.compile(r"\w+(?:(?:::|\\|->|[.#])\w+)*")
 # a word nobody writes in prose: a capital after a small letter, or a _ inside
 _IDENTIFIER = re.compile(r"\b(?=\w*(?:[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]))\w+\b")
 _BESIDE_THE_CODE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|specs?|testing|_?examples?|benchmarks?|fixtures|legacy|_?compat|docs?_src)/"
-    r"|(?:^|/)(?:test_[^/]*|[^/]*(?:_test|_spec|\.test|\.spec|Tests?|Spec|Suite))\.[A-Za-z]+$")
+    r"(?:^|/)(?:tests?|__tests__|specs?|testing|_?examples?|benchmarks?|fixtures|legacy|_?compat|docs?_src|Tests?)/"
+    r"|(?:^|/)(?:test_[^/]*|[^/]*(?:_test|_spec|\.test|\.spec|Tests?))\.[A-Za-z]+$"
+    r"|(?:Spec|Suite)\.(?:scala|kt|swift|groovy)$")
 _ASKED_FOR = re.compile(r"\b(?:test(?:s|ed|ing)?|specs?|examples?|benchmarks?|fixtures?)\b", re.IGNORECASE)
 
 
 def _names(question: str) -> set[str]:
     """The identifiers a question holds. One that is nothing else is read as
-    a name from a capital, a `_` or a qualifier on; in a sentence `Parse` or
-    `open` is a word."""
+    a name from a capital, a `_` or a qualifier on, unless it is a file's
+    (`setup.py`) or a version's; in a sentence `Parse` or `open` is a word."""
     question = question.strip()
     if _QUALIFIED.fullmatch(question) and re.search(r"[A-Z_]|\W", question):
-        return {re.split(r"\W+", question)[-1]}
+        last = re.split(r"\W+", question)[-1]
+        return set() if last[0].isdigit() or read_as_code(question) else {last}
     return set(_IDENTIFIER.findall(question))
 
 
