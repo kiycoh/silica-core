@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -258,3 +260,54 @@ def test_a_text_is_a_comparison_only_when_a_date_or_a_number_follows_its_first_o
         with pytest.raises(ValueError, match="key: value.*due >= 2026-12-23") as refused:
             parse_criteria([bad])
         assert repr(bad) in str(refused.value)
+
+
+def test_a_number_too_long_to_write_makes_its_note_unreadable_and_stops_nothing(tmp_path):
+    """Python writes no int of over 4,300 digits, and YAML reads one from hexadecimal."""
+    note(tmp_path / "a.md", "id: 0x" + "f" * 5000 + "\nstatus: open")
+    note(tmp_path / "b.md", "status: open")
+    told = read_map(walk_of(tmp_path))
+    assert told["unreadable"] == ["a.md"] and list(told["props"]) == ["b.md"] and told["notes"] == 2
+    assert found(tmp_path, "status: open") == ["b.md"]
+
+
+def test_a_character_written_as_two_halves_is_the_character(tmp_path):
+    r"""`json.dumps` writes an emoji as `\ud83d\ude00`, which YAML reads as two halves no reply can encode."""
+    note(tmp_path / "a.md", r'"\ud83d\ude00 key": "\ud83d\ude00 party"' "\n" r'list: ["\U0000d83d\U0000de00", {"in \ud83d\ude00": 1}, "half \ud83d"]'
+         "\n" r'plain: "\\ud83d\\ude00 \u00e8"')
+    note(tmp_path / "b.md", r'loop: &loop ["\ud83d\ude00", *loop]')
+    props = read_map(walk_of(tmp_path))["props"]
+    assert props["a.md"] == {"\U0001f600 key": "\U0001f600 party", "list": ["\U0001f600", {"in \U0001f600": 1}, "half \ufffd"],
+                             "plain": r"\ud83d\ude00 è"}
+    loop = props["b.md"]["loop"]
+    assert loop[0] == "\U0001f600" and loop[1] is loop
+    assert found(tmp_path, "\U0001f600 key: \U0001f600 PARTY") == ["a.md"]
+
+
+NESTED = {"flow": "[" * 40_000 + "]" * 40_000, "left open": "[" * 40_000, "dashes": "\n " + "- " * 40_000 + "x",
+          "mappings": "{a: " * 40_000 + "}" * 40_000, "indented": "\n" + "\n".join(" " * i + "a:" for i in range(1, 400))}
+
+
+@pytest.mark.parametrize("how", NESTED)
+def test_a_block_nested_too_deep_is_unreadable(tmp_path, how):
+    """libyaml calls itself at every level: 40,000 stop the process, 10,000 raised out of the call. In another
+    process, because the first would take the tests with it."""
+    note(tmp_path / "deep.md", "a: " + NESTED[how])
+    note(tmp_path / "b.md", "a: " + "[" * 50 + "]" * 50)
+    code = ("import sys; from pathlib import Path; from tests.test_properties import read_map, walk_of; "
+            "told = read_map(walk_of(Path(sys.argv[1]))); print(told['unreadable'], list(told['props']))")
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)})
+    assert (done.returncode, done.stdout.strip()) == (0, "['deep.md'] ['b.md']"), done.stderr[-300:]
+
+
+def test_a_block_whose_aliases_multiply_is_unreadable(tmp_path):
+    """Ten values, each ten times the one before: 200 characters that are ten thousand million once written out."""
+    lines = ["a0: &a0 [x]"] + [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 11)]
+    note(tmp_path / "a.md", "\n".join(lines))
+    note(tmp_path / "b.md", "one: &one [x, y]\ntwo: [*one, *one]\nitself: &it [*it]")
+    code = ("import sys, resource; resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30)); from pathlib import Path; "
+            "from tests.test_properties import read_map, walk_of; told = read_map(walk_of(Path(sys.argv[1]))); print(told['unreadable'], list(told['props']))")
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)})
+    assert (done.returncode, done.stdout.strip()) == (0, "['a.md'] ['b.md']"), done.stderr[-300:]

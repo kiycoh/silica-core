@@ -11,15 +11,53 @@ FM_RE = re.compile(r'^---\s*\n(.*?)\n---\s*\n', re.DOTALL)
 _FAST_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
+# Levels of brackets, dashes and indents a block may nest, and the characters its
+# aliases may write out beyond its own. libyaml calls itself at each level: 40,000
+# of them stop the process, where no `except` helps, and ten aliases of ten
+# aliases, ten times over, are 200 characters that fill the memory (2026-12-23).
+_DEEPEST, _WRITTEN_OUT = 200, 1_000_000
+
+
+def _refuse_unbounded(raw, loader):
+    """Raise YAMLError for a block over those limits. Its events are read, which
+    calls nothing twice, only when it has the marks to be one."""
+    aliased = "&" in raw and "*" in raw
+    if not aliased and sum(map(raw.count, "[{-?")) <= 60 and " " * 60 not in raw:
+        return  # each mark opens two levels at most, `[a: [b: 1]]`, and an indent one a space
+    size_of = {}  # anchor -> what it writes out
+    open_nodes = [[None, 0]]
+    for event in yaml.parse(raw, Loader=loader):
+        if isinstance(event, yaml.CollectionStartEvent):
+            open_nodes.append([event.anchor, 1])
+            if len(open_nodes) > _DEEPEST:
+                raise yaml.YAMLError(f"nested over {_DEEPEST} levels")
+            continue
+        if isinstance(event, yaml.CollectionEndEvent):
+            anchor, size = open_nodes.pop()
+        elif isinstance(event, yaml.ScalarEvent):
+            anchor, size = event.anchor, len(event.value) + 1
+        elif isinstance(event, yaml.AliasEvent):
+            anchor, size = None, size_of.get(event.anchor, 1)  # 1 for one inside its own anchor, which Python writes `[...]`
+        else:
+            continue
+        if anchor:
+            size_of[anchor] = size
+        open_nodes[-1][1] += size
+        if open_nodes[-1][1] > len(raw) + _WRITTEN_OUT:
+            raise yaml.YAMLError("its aliases write out too much")
+
+
 def _load(raw):
     # libyaml takes a tab the Python reader refuses, and whether a block parses
     # decides whether a writer may touch the note: those, and a byte order mark,
     # stay with the reader that has always decided it.
     if "\t" not in raw and "\ufeff" not in raw:
         try:
+            _refuse_unbounded(raw, _FAST_LOADER)
             return yaml.load(raw, Loader=_FAST_LOADER)
         except yaml.YAMLError:
             pass  # `[a, b:]` is refused by libyaml alone: the note keeps the properties it had
+    _refuse_unbounded(raw, yaml.SafeLoader)
     return yaml.safe_load(raw)
 
 def split(content):

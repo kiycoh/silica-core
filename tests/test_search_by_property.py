@@ -435,3 +435,11 @@ def test_a_notes_dates_and_numbers_are_read_for_the_key_that_is_compared_and_onc
     read.clear()
     engine.files(prop=["due <= 2030-01-01"], order="due")
     assert "soon" not in read  # kept with the note
+
+
+def test_the_value_a_listing_is_ordered_by_can_be_written(tmp_path):
+    write(tmp_path / "root", "a.md", r'"due \ud83d\ude00": ["\ud83d", 2026-01-02, "\ud83d\ude00"]', "An invoice.")
+    write(tmp_path / "root", "b.md", r'"due \ud83d\ude00": "\ud83d\ude00 soon"', "An invoice.")
+    reply = Engine(tmp_path / "root").files(order="due \U0001f600")
+    assert [row.get("value") for row in reply["files"]] == ["2026-01-02", None]
+    assert json.dumps(reply, ensure_ascii=False).encode()
