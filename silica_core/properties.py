@@ -253,21 +253,57 @@ class Matched(NamedTuple):
     unknown: list[str]  # keys asked for that no note carries: usually a typo
     unreadable: int
     uncomparable: int = 0  # notes that carry a key asked by comparison, with no value of the bound's kind
+    notes: Mapping[str, _Note] = {}  # those of `paths`, for `in_order`
 
 
-def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison]) -> Matched:
-    """The notes among `walked` for which every criterion `holds`, or compares."""
-    keys = [criterion[0] for criterion in asked]
+def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison], order_key: str = "") -> Matched:
+    """The notes among `walked` for which every criterion `holds`, or compares.
+    `order_key` narrows nothing and is named among `unknown` as theirs are."""
+    keys = [criterion[0] for criterion in asked] + [order_key] * bool(order_key)
     unknown = set(keys)
     compared = [criterion for criterion in asked if isinstance(criterion, Comparison)]
     accepted = [(c[0], _accepted(c[0], c[1])) for c in asked if not isinstance(c, Comparison)]
-    paths, unreadable, uncomparable = [], 0, 0
+    passing: dict[str, _Note] = {}
+    unreadable = uncomparable = 0
     for rel, note in _notes(walked):
         unreadable += note.props is None
-        uncomparable += any(bool(note.texts.get(c.key)) and not _comparable(note, c) for c in compared)
+        if compared:
+            uncomparable += any(bool(note.texts.get(c.key)) and not _comparable(note, c) for c in compared)
         if unknown:
             unknown -= {key for key in unknown if note.texts.get(key)}
         if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted) \
                 and all(_compares(note, c) for c in compared):
-            paths.append(rel)
-    return Matched(frozenset(paths), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable, uncomparable)
+            passing[rel] = note
+    return Matched(frozenset(passing), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable,
+                   uncomparable, passing)
+
+
+def parse_order(text: str) -> tuple[str, bool]:
+    """The key a listing is ordered by, "" for none, and whether from the last value to the first."""
+    asked = text.strip()
+    key = asked.removeprefix("-").strip().casefold()
+    if asked and not key:
+        raise ValueError(f'an order is a property\'s key, "due" or from the last "-due", not {text!r}')
+    return key, asked.startswith("-")
+
+
+def in_order(notes: Mapping[str, _Note], key: str, descending: bool = False) -> dict[str, Any]:
+    """Each note's path and the value that places it, as it was written, in the
+    order of `key`'s values; then the notes with none to compare, by path, and
+    None. The values are dates or numbers, whichever are more: neither orders against the other."""
+    dates = {rel: note.dates[key] for rel, note in notes.items() if key in note.dates}
+    numbers = {rel: note.numbers[key] for rel, note in notes.items() if key in note.numbers}
+    by_date = sum(map(len, dates.values())) >= sum(map(len, numbers.values()))
+    values: Mapping[str, tuple[Any, ...]] = dates if by_date else numbers
+    end = max if descending else min
+    placed = {rel: end(of_note) for rel, of_note in values.items()}
+    by_value = sorted(sorted(placed), key=placed.__getitem__, reverse=descending)  # stable: ties stay by path
+    shown = {rel: _written(notes[rel], key, _as_date if by_date else _as_number, placed[rel]) for rel in by_value}
+    return shown | dict.fromkeys(sorted(notes.keys() - placed.keys()))
+
+
+def _written(note: _Note, key: str, read: Callable[[Any], Any], placed: Any) -> Any:
+    """The first of the property's values that reads as `placed`; a date in ISO, which JSON has no type for."""
+    given = next(v for k, v in (note.props or {}).items() if str(k).casefold() == key)
+    value = next(v for v in (given if isinstance(given, list) else [given]) if read(v) == placed)
+    return value.isoformat() if isinstance(value, datetime.date) else value

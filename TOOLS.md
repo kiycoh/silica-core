@@ -37,7 +37,7 @@ it yet; the refactor is done when it does and the acceptance checks pass.
 
 ## 1. `silica_files` — inventory and index state
 
-`silica_files(folder="", status="", limit=200, cursor="", since="", prop=[])`
+`silica_files(folder="", status="", limit=200, cursor="", since="", prop=[], order="")`
 
 Lists what is under the root and what the index did with it. A file has
 exactly one `status`:
@@ -50,7 +50,7 @@ exactly one `status`:
 | `failed` | read or conversion failed, or the system refused to list a folder (its path ends in `/`, and only `status="failed"` shows the row; the counts have it) or to say anything of a file; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
-Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?}],
+Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?, value?}],
 counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs,
 truncated, next_cursor, index}`.
 
@@ -131,6 +131,19 @@ does (`"2026-12-23 18:00"`, not `24/10/2025` or `2026-12-23 circa`); `true`,
 another criterion by another. `scope.prop_uncomparable`, absent at zero, counts
 the notes that carry the key with no value of the bound's kind: they pass
 nothing.
+
+`order` lists the notes alone, those `prop` passes when it is given, by the
+date or number each gives a key: `order="due"` from the first, `order="-due"`
+from the last. Each row gains `value`, the one that places it as the note wrote
+it. The kind is the one most of the values are, dates when even. A list is
+placed by its smallest value, and under `-` by its largest; equal values go by
+path. A note with no value of that kind comes last, by path, both ways, with
+`value: null`, one whose frontmatter cannot be read included. The reply has the
+`scope` of `prop`, with `order_missing`, how many those are: as `prop_docs`, of
+the folder, before `status` and `since`. A key no note carries is in
+`prop_unknown` and is no error. `cursor` counts rows of the ordered list as it
+is at each call: send the same `order`, `prop`, `folder`, `status` and `since`
+with it, and a value changed between two pages can repeat a row or skip one.
 
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
@@ -648,7 +661,8 @@ beyond the built-in PDF text layer.
 one root. `search`, `read` and `files` return the payloads of the tools above;
 `properties(folder)` gives `{props: {path: {key: value}}, unreadable, notes}`,
 every note's frontmatter as it is on disk now, which `prop` on `search` and
-`files` filters on; there a criterion without both halves raises `ValueError`.
+`files` filters on; there what the tools answer `bad_argument` to in `prop` and
+`order` raises `ValueError`.
 `walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
 `failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
 would serve (or None), `document_text(path)` the text the index reads with a

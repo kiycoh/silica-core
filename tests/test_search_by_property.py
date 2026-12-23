@@ -4,6 +4,7 @@ the caller may see is still `within`'s to say, and nothing else's."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -236,6 +237,7 @@ def test_the_two_tools_take_the_filter_and_never_show_the_list(engine):
         params = TOOLS[name].json_schema()["function"]["parameters"]
         assert params["properties"]["prop"]["type"] == "array" and "within" not in params["properties"]
         assert "prop" not in params.get("required", [])
+        assert ("order" in params["properties"]) is (name == "silica_files")
 
 
 # --- comparisons and order (design of 2026-12-23, stage 2) ---------------------
@@ -262,5 +264,110 @@ def test_what_carries_the_key_and_cannot_be_compared_is_counted(engine, dated):
     assert both["prop_docs"] == 0 and both["prop_uncomparable"] == 55  # a note is counted once
     assert "prop_uncomparable" not in engine.files(prop=["due: TBD"])["scope"]
     assert engine.files(prop=["duo > 3"])["scope"]["prop_unknown"] == ["duo"]
-    scoped = engine.files(prop=["due >= 2026-07-01"], within=["dated/01.md", "dated/text1.md", "dated/bare1.md"])
-    assert scoped["scope"]["prop_uncomparable"] == 1 and scoped["scope"]["prop_docs"] == 1 == scoped["total"]
+    within = ["dated/01.md", "dated/text1.md", "dated/bare1.md"]
+    for scoped in (engine.files(prop=["due >= 2026-07-01"], within=within),
+                   engine.search("invoice", prop=["due >= 2026-07-01"], within=within)):
+        assert scoped["scope"]["prop_uncomparable"] == 1 and scoped["scope"]["prop_docs"] == 1
+        assert paths(scoped) == ["dated/01.md"]
+
+
+def test_a_listing_in_the_order_of_a_value_loses_no_note(engine, dated):
+    listed = engine.files(folder="dated", order="due")
+    values = [row["value"] for row in listed["files"]]
+    assert values[:50] == sorted(values[:50]) and values[50:] == [None] * 11 and values[0] == "2026-01-01"
+    assert [row["path"] for row in listed["files"][50:]] == sorted(
+        [f"dated/{kind}{i}.md" for kind in ("text", "bare") for i in range(5)] + ["dated/empty.md"])
+    assert listed["total"] == 61 and listed["scope"]["order_missing"] == 11 and listed["scope"]["prop_unknown"] == []
+    assert core.silica_files(folder="dated", order="due") == listed and json.dumps(listed)
+
+
+def test_the_order_turned_round_keeps_ties_by_path_and_the_missing_last(engine, root):
+    for rel, due in (("b", "2026-01-02"), ("a", "2026-01-02"), ("c", "2026-01-01"), ("d", "2026-01-03 08:00:00"), ("e", "TBD")):
+        write(root, f"due/{rel}.md", f"last modified: {due}", "A note.")
+    for order, expected in (("last modified", "cabde"), ("-last modified", "dabce"), (" -Last Modified ", "dabce")):
+        assert [p[4] for p in paths(engine.files(folder="due", order=order))] == list(expected), order
+    write(root, "due/a/z.md", "last modified: 2026-01-02", "A note.")  # the walk meets a folder after the files beside it
+    for order in ("last modified", "-last modified"):
+        assert [p for p in paths(engine.files(folder="due", order=order)) if p[4] in "ab"] == [
+            "due/a.md", "due/a/z.md", "due/b.md"]
+
+
+def test_a_key_that_mixes_dates_zones_and_texts_is_put_in_order(engine, root):
+    due = {"a": "2025-03-02", "b": "2025-03-01T23:00:00-08:00", "c": "2025-03-01 22:00:00", "d": "24/10/2025 14:12",
+           "e": '"2025, 03, 01 1:3:02"', "f": '"2025-03-01 09:30"', "g": "7"}
+    for rel, value in due.items():
+        write(root, f"due/{rel}.md", f"last modified: {value}", "A note.")
+    listed = engine.files(folder="due", order="last modified", prop=["last modified >= 2025-03-01"])
+    assert [(row["path"][4], row["value"]) for row in listed["files"]] == [
+        ("f", "2025-03-01 09:30"), ("c", "2025-03-01T22:00:00"), ("b", "2025-03-01T23:00:00-08:00"), ("a", "2025-03-02")]
+    assert listed["scope"]["prop_uncomparable"] == 3 and listed["scope"]["order_missing"] == 0
+    whole = engine.files(folder="due", order="last modified")
+    assert "".join(p[4] for p in paths(whole)) == "fcbadeg" and whole["scope"]["order_missing"] == 3
+
+
+def test_a_list_is_placed_by_its_smallest_value_and_turned_round_by_its_largest(engine, root):
+    for rel, due in (("a", "[2026-01-05, TBD, 2026-01-01]"), ("b", "2026-01-02"), ("c", "[2026-01-04, 2026-01-03]")):
+        write(root, f"due/{rel}.md", f"due: {due}", "A note.")
+    rows = lambda order: [(row["path"][4], row["value"][-2:]) for row in engine.files(folder="due", order=order)["files"]]
+    assert rows("due") == [("a", "01"), ("b", "02"), ("c", "03")]
+    assert rows("-due") == [("a", "05"), ("c", "04"), ("b", "02")]
+
+
+def test_the_order_is_of_the_kind_most_of_the_values_are(engine, root):
+    for rel, block in (("a", "n: 10"), ("b", 'n: "9.5"'), ("c", "n: 2026-01-01"), ("d", "n: [1, 2]\nm: 5"), ("e", "m: 2026-01-01"),
+                       ("f", "n: true")):
+        write(root, f"due/{rel}.md", block, "A note.")
+    listed = engine.files(folder="due", order="n")
+    assert [(row["path"][4], row["value"]) for row in listed["files"]] == [
+        ("d", 1), ("b", "9.5"), ("a", 10), ("c", None), ("e", None), ("f", None)]
+    assert listed["scope"]["order_missing"] == 3
+    assert "".join(p[4] for p in paths(engine.files(folder="due", order="m"))) == "eabcdf"  # one of each: the dates
+
+
+def test_an_order_by_a_key_no_note_carries_is_said_and_one_without_a_key_refused(engine, root, monkeypatch):
+    listed = engine.files(order="Duo")
+    assert listed["scope"]["prop_unknown"] == ["duo"] and "error" not in listed
+    assert paths(listed) == ["a.md", "b.md", "c.md", "e.md", "f.md", "x/d.md"]  # notes alone, a broken one too
+    assert listed["scope"]["order_missing"] == listed["scope"]["prop_docs"] == 6 and listed["scope"]["prop"] == []
+    assert engine.files(order="duo", prop=["duo: x", "status: open"])["scope"]["prop_unknown"] == ["duo"]
+    assert engine.files(order="hidden_key", prop=["status: closed"])["scope"]["prop_unknown"] == []  # c.md carries it
+    assert engine.files(order=" ") == engine.files()
+    monkeypatch.setattr(core, "_walk_strings", lambda *a: pytest.fail("walked"))
+    with pytest.raises(ValueError, match="-due"):
+        engine.files(order="-")
+    assert core.silica_files(order="- ")["error"]["code"] == "bad_argument"
+
+
+def test_a_second_page_goes_on_with_the_order(engine, dated):
+    asked = {"order": "-due", "prop": ["due >= 2026-02-01"], "folder": "dated"}
+    whole = engine.files(**asked)["files"]
+    pages, cursor = [], ""
+    while cursor is not None:
+        page = engine.files(limit=9, cursor=cursor, **asked)
+        pages.append(page["files"])
+        cursor = page["next_cursor"]
+    assert len(pages) > 4 and [row for page in pages for row in page] == whole
+    assert [row["value"] for row in whole] == sorted((row["value"] for row in whole), reverse=True)
+
+
+def test_the_order_says_nothing_of_a_note_outside_the_list(engine, dated):
+    """Outside: the numbers that would make the kind a number, the only note with `secret`, and most of the dates."""
+    for i in range(70):
+        write(dated, f"out/{i}.md", "due: 7\nsecret: 2026-01-01", "An invoice.")
+    within = ["dated/00.md", "dated/01.md", "dated/text0.md"]
+    listed = engine.files(within=within, order="-due")
+    assert [(row["path"], row["value"]) for row in listed["files"]] == [
+        ("dated/01.md", "2026-08-02"), ("dated/00.md", "2026-01-01"), ("dated/text0.md", None)]
+    assert listed["total"] == listed["scope"]["prop_docs"] == 3 and listed["scope"]["order_missing"] == 1
+    unknown = engine.files(within=within, order="secret")
+    assert unknown["scope"]["prop_unknown"] == ["secret"] and "2026-01-01" not in json.dumps(unknown)
+    assert engine.files(order="secret", limit=1)["files"][0]["value"] == "2026-01-01"
+
+
+def test_the_order_is_taken_before_the_status_and_the_date_narrow_it(engine, dated):
+    engine.search("invoice")
+    write(dated, "dated/00.md", "due: 2030-01-01", "Changed since.")
+    os.utime(dated / "dated/00.md", (PAST + 60, PAST + 60))
+    changed = engine.files(order="due", folder="dated", status="changed")
+    assert paths(changed) == ["dated/00.md"] and changed["files"][0]["value"] == "2030-01-01" and changed["total"] == 1
+    assert changed["scope"]["order_missing"] == 11  # as `prop_docs`, of the folder

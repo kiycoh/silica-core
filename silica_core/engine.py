@@ -214,15 +214,15 @@ class Engine:
             return core._run_read(path, start, end, section, max_chars, expect_version, within)
 
     def files(self, *, within: list[str] | None = None, folder: str = "", status: str = "", limit: int = 200,
-              cursor: str = "", since: str = "", prop: list[str] | None = None) -> dict:
+              cursor: str = "", since: str = "", prop: list[str] | None = None, order: str = "") -> dict:
         with self._entered(within) as within:
-            return core._run_files(folder, status, limit, cursor, since, within, prop)
+            return core._run_files(folder, status, limit, cursor, since, within, prop, order)
 
     def properties(self, *, within: list[str] | None = None, folder: str = "") -> dict:
         """`props` (each note's path -> its frontmatter as it is on disk now),
         `unreadable` (the notes whose block is not a mapping, or that could not
         be opened) and `notes`, how many were walked. `prop` on `search` and
-        `files` filters on this; a criterion without both halves raises ValueError."""
+        `files` filters on this; a criterion or an order that is none raises ValueError."""
         with self._entered(within) as within:
             return core._run_properties(folder, within)
 

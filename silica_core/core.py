@@ -935,7 +935,7 @@ def _prop_scope(prop: list[str] | None, matched: properties.Matched) -> dict:
     """What a reply under `prop` says of it, counted after the allow-list: a
     key or a number from outside would tell of notes the caller may not see.
     A note whose properties cannot be read passes no filter, so it is counted."""
-    return {"prop": prop, "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
+    return {"prop": prop or [], "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
             **({"prop_unreadable": matched.unreadable} if matched.unreadable else {}),
             **({"prop_uncomparable": matched.uncomparable} if matched.uncomparable else {})}
 
@@ -1523,13 +1523,14 @@ def _stem(rel: str) -> str:
 
 _PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`, or compares as "
          "`due >= 2026-12-23` (<=, >=, <, >; a date or a number); case is ignored, and a list matches by any element. "
-         "`scope.prop_unknown` in the reply names the keys no note carries")
+         "`silica_files(order=\"due\")` lists them in that order. `scope.prop_unknown` in the reply names the keys no note carries")
 
 
-def _bad_prop(prop: list[str] | None) -> dict | None:
-    """The tools' answer to a criterion `Engine` raises on."""
+def _bad_prop(prop: list[str] | None, order: str = "") -> dict | None:
+    """The tools' answer to a criterion or an order `Engine` raises on."""
     try:
         properties.parse_criteria(prop)
+        properties.parse_order(order)
     except ValueError as e:
         return _error("bad_argument", str(e))
     return None
@@ -1543,6 +1544,7 @@ def silica_files(
     cursor: Annotated[str, Field(description="`next_cursor` from the previous page")] = "",
     since: Annotated[str, Field(description="Only files modified after this time, ISO 8601 (2026-11-04, 2026-11-04T09:30, with or without an offset; local time without): what changed since a session you remember. Each row then carries `modified`; deletions are not listed")] = "",
     prop: Annotated[list[str] | None, Field(description=_PROP)] = None,
+    order: Annotated[str, Field(description="Only the notes, by this property's date or number: `due`, or `-due` from the last. Each row carries `value`; notes with none come last")] = "",
 ) -> dict:
     """Ask what the index could see before trusting a search or calling
     absence. Inventory of the root and what the index did with each file: `indexed`
@@ -1559,19 +1561,20 @@ def silica_files(
     or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files"."""
-    return _bad_prop(prop) or _run_files(folder, status, limit, cursor, since, prop=prop)
+    return _bad_prop(prop, order) or _run_files(folder, status, limit, cursor, since, prop=prop, order=order)
 
 def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str = "", since: str = "",
-               within: list[str] | None = None, prop: list[str] | None = None) -> dict:
+               within: list[str] | None = None, prop: list[str] | None = None, order: str = "") -> dict:
     """`silica_files` with an allow-list. Kept apart so the MCP tool's schema
     never shows `within`: the list is a caller's permission boundary, not a
     model's choice. Under it the reply is that of a root holding only the
     admitted files: the walk never yields the rest, so no row, count, total
     or cursor is computed from them. Under `prop` too, for the notes that
-    carry it."""
+    carry it, and under `order`, for the notes."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS, page_list, page_ranges
 
     asked = properties.parse_criteria(prop)
+    order_key, descending = properties.parse_order(order)
     allowed = _admission(within)
     root = _root()
     try:
@@ -1606,7 +1609,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     unlisted: dict[str, str] = {}
     walked = [(rel, full, None if full is None else _stat(full, rel, unlisted)) for rel, full in _walk(base, allowed, unlisted)]
     matched = properties.matching(((rel, full, st) for rel, full, st in walked if full is not None and st is not None),
-                                  asked) if asked else None
+                                  asked, order_key) if asked or order_key else None
     for rel, full, st in walked:
         if matched is not None and rel not in matched.paths:
             continue
@@ -1676,6 +1679,12 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         entries.append(row)
     if cut is None and matched is None:  # no date and no properties to ask of these
         entries += [{"path": rel, "status": "failed", "reason": why} for rel, why in unlisted.items()]
+    visible = _prop_scope(prop, matched) if matched is not None else {}
+    if matched is not None and order_key:
+        values = properties.in_order(matched.notes, order_key, descending)
+        visible["order_missing"] = sum(value is None for value in values.values())
+        rows = {e["path"]: e for e in entries}
+        entries = [{**rows[rel], "value": value} for rel, value in values.items() if rel in rows]
     counts = Counter(e["status"] for e in entries)
     # The folders the walk did not enter are a count in every listing and rows
     # only under status=excluded: thirteen hidden folders opened every listing
@@ -1690,7 +1699,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         return _error("bad_argument", "cursor must be the next_cursor of a previous reply")
     page = entries[offset:offset + limit]
     truncated = offset + limit < len(entries)
-    return {"root": str(root), **({"scope": _prop_scope(prop, matched)} if matched is not None else {}),
+    return {"root": str(root), **({"scope": visible} if matched is not None else {}),
             "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
