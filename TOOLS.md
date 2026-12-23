@@ -100,8 +100,12 @@ them (before `status` and `since`), the keys that no note there carries, and how
 opened, absent when none has. Key and value are compared without case, quotes
 at the ends of a value are read both ways, as part of it and as nothing
 (`status: "open"` finds `open` and `"open"`), a value of quotes alone is
-refused, a list passes by any element, an empty value is no value. Every number of the listing is then of the notes that pass: no row
-for a PDF, a source file or a folder not entered. A value that is a link is
+refused, a list passes by any element, an empty value is no value. Every number
+of the listing is then of the notes that pass: in this version no row for a PDF,
+a source file or a folder not entered. Today `prop` finds a note written about a
+PDF and not the PDF. Rows and `prop_docs` may later include the files a note
+describes, so a caller that wants notes alone should look at the extension. A
+value that is a link is
 found by its name and by its path: `"[[People/Mario Rossi|Mario]]"` passes
 `people: Mario Rossi`, `people: [[Mario Rossi]]` and `people: [[People/Mario
 Rossi]]`, not `people: [[Clients/Mario Rossi]]`; a path asked for does not pass
