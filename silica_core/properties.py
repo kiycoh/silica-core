@@ -19,7 +19,7 @@ import os
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from itertools import accumulate
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -268,6 +268,7 @@ class Matched(NamedTuple):
     uncomparable: int = 0  # notes that carry a key asked by comparison, with no value of the bound's kind
     notes: Mapping[str, _Note] = {}  # those of `paths`, for `in_order`
     hints: tuple[str, ...] = ()  # what to write instead of a criterion that was read as something else
+    barren: tuple[str, ...] = ()  # the keys notes carry whose criterion no note passed, with nothing in `hints`
 
 
 def matching(notes: Mapping[str, _Note], asked: list[tuple[str, str] | Comparison], order_key: str = "") -> Matched:
@@ -276,7 +277,6 @@ def matching(notes: Mapping[str, _Note], asked: list[tuple[str, str] | Compariso
     keys = [criterion[0] for criterion in asked] + [order_key] * bool(order_key)
     unknown = set(keys)
     compared = [(at, c) for at, c in enumerate(asked) if isinstance(c, Comparison)]
-    with_operator = [(at, c) for at, c in enumerate(asked) if not isinstance(c, Comparison) and c[1][0] in "<>"]
     passed_by, own_kind, other_kind = [0] * len(asked), [0] * len(asked), [0] * len(asked)  # notes, by criterion
     accepted = [(c[0], _accepted(c[0], c[1])) for c in asked if not isinstance(c, Comparison)]
     passing: dict[str, _Note] = {}
@@ -293,15 +293,23 @@ def matching(notes: Mapping[str, _Note], asked: list[tuple[str, str] | Compariso
             own_kind[at] += bool(own)
             other_kind[at] += bool(other)
         uncomparable += lacking
-        for at, equality in with_operator:
-            passed_by[at] += not _accepted(*equality).isdisjoint(note.texts.get(equality[0], ()))
         if unknown:
             unknown -= {key for key in unknown if note.texts.get(key)}
         if compares and all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
             passing[rel] = note
-    hints = [_misread(c, c[0] in unknown, other_kind[at] > own_kind[at]) for at, c in enumerate(asked) if not passed_by[at]]
+    failed: list[tuple[int, tuple[str, str] | Comparison]] = []
+    if not passing:  # else a note passed each criterion
+        equalities = iter(accepted)
+        for at, criterion in enumerate(asked):
+            if not isinstance(criterion, Comparison):
+                key, values = next(equalities)
+                passed_by[at] = sum(not values.isdisjoint(note.texts.get(key, ())) for note in notes.values())
+            if not passed_by[at]:
+                failed.append((at, criterion))
+    hints = {at: _misread(criterion, criterion[0] in unknown, other_kind[at] > own_kind[at]) for at, criterion in failed}
     return Matched(frozenset(passing), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable,
-                   uncomparable, passing, tuple(hint for hint in hints if hint))
+                   uncomparable, passing, tuple(hint for hint in hints.values() if hint),
+                   tuple(dict.fromkeys(criterion[0] for at, criterion in failed if not hints[at] and criterion[0] not in unknown)))
 
 
 def _misread(asked: tuple[str, str] | Comparison, key_is_unknown: bool, holds_the_other_kind: bool) -> str:
@@ -402,25 +410,29 @@ def _said(key: str, element: Any) -> tuple[str, str]:
     return kind, text.removeprefix("#") if key in _TAG_KEYS else text
 
 
-def _gathered(notes: Mapping[str, _Note]) -> tuple[dict[str, _Key], dict[str, set[str]]]:
+def _each_key(note: _Note, only: Container[str] | None = None) -> Iterable[tuple[str, list[tuple[str, str]]]]:
+    """Each key a note gives a value, casefolded, and what `_said` makes of its values, a list being each of its elements."""
+    names = set()
+    for k, given in (note.props or {}).items():
+        name = str(k).casefold()
+        if (only is not None and name not in only) or name in names or not note.texts[name]:
+            continue  # said twice, or empty: no value, as `prop_unknown` has it
+        names.add(name)
+        yield name, [_said(name, element) for element in (given if isinstance(given, list) else [given])
+                     if element is not None and str(element).strip()]
+
+
+def _gathered(notes: Mapping[str, _Note], only: Container[str] | None = None) -> tuple[dict[str, _Key], dict[str, set[str]]]:
     """What is said under each key, and what a link may name (a note's name, or
     its path as `[[a/b]]` without quotes is read) -> the types of those notes."""
     keys: dict[str, _Key] = {}
     types: dict[str, set[str]] = {}
     for rel, note in notes.items():
-        names = set()
-        for k, given in (note.props or {}).items():
-            name = str(k).casefold()
-            if name in names or not note.texts[name]:  # said twice, or empty: no value, as `prop_unknown` has it
-                continue
-            names.add(name)
+        for name, said in _each_key(note, only):
             key = keys.setdefault(name, _Key())
             key.notes += 1
             shown: dict[str, str] = {}
-            for element in given if isinstance(given, list) else [given]:
-                if element is None or not str(element).strip():
-                    continue
-                kind, text = _said(name, element)
+            for kind, text in said:
                 key.kinds[kind] += 1
                 if text:
                     shown.setdefault(text.casefold(), text)
@@ -439,12 +451,14 @@ def _gathered(notes: Mapping[str, _Note]) -> tuple[dict[str, _Key], dict[str, se
     return keys, types
 
 
-def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -> dict[str, Any]:
-    kinds = dict(_commonest(key.kinds))
+def _kind(kinds: Mapping[str, int]) -> str:
     if kinds.keys() <= {"text", "mapping"}:
-        kind = "text"
-    else:
-        kind = "mixed" if len(kinds) > 1 else next(iter(kinds))
+        return "text"
+    return "mixed" if len(kinds) > 1 else next(iter(kinds))
+
+
+def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -> dict[str, Any]:
+    kinds, kind = dict(_commonest(key.kinds)), _kind(key.kinds)
     entry: dict[str, Any] = {"key": name, "kind": kind, "notes": key.notes}
     if kinds.keys() != {kind}:
         entry["kinds"] = kinds
@@ -494,17 +508,29 @@ def _narrowed(entry: Mapping[str, Any], values: int, cut: list[str]) -> dict[str
 
 
 def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str, Any]:
-    """The keys the notes carry, those more notes carry first, each with its
-    kind and its values or its range. Over its size the long texts are cut,
-    then the values, then the keys, and each cut is counted: every key has one
-    value before the first keys have more. `links_reach` looks the links' names up among `notes`."""
+    """What `_vocabulary` tells of every key, kept until a note changes."""
     global _TOLD
     kept = _TOLD
     # by identity: a note not read again is the same object, and one whose list holds itself cannot be compared
     if kept is not None and kept[1] == links_reach and kept[0].keys() == notes.keys() \
             and all(note is kept[0][rel] for rel, note in notes.items()):
         return copy.deepcopy(kept[2])
-    gathered, types = _gathered(notes)
+    told = _vocabulary(notes, links_reach)
+    _TOLD = (notes, links_reach, told)
+    return copy.deepcopy(told)
+
+
+def values_of(notes: Mapping[str, _Note], keys: Container[str]) -> list[dict[str, Any]]:
+    """The vocabulary's entries of `keys`, for the criteria that found nothing under them."""
+    return _vocabulary(notes, links_reach=False, only=keys)["keys"]
+
+
+def _vocabulary(notes: Mapping[str, _Note], links_reach: bool, only: Container[str] | None = None) -> dict[str, Any]:
+    """The keys the notes carry, those more notes carry first, each with its
+    kind and its values or its range. Over its size the long texts are cut,
+    then the values, then the keys, and each cut is counted: every key has one
+    value before the first keys have more. `links_reach` looks the links' names up among `notes`."""
+    gathered, types = _gathered(notes, only)
     type_names = gathered["type"].spelling() if "type" in gathered else {}
     keys = sorted(gathered.items(), key=lambda item: (-item[1].notes, item[0]))
     entries = [_entry(name, key, notes, _reached(key, types, type_names) if links_reach else Counter())
@@ -532,5 +558,110 @@ def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str
             has = min(_VALUES, max(len(entry.get(field, ())) for field in ("values", "to")))
             while values[at] < has and fits(more := showing([*values[:at], values[at] + 1, *values[at + 1:]])):
                 values[at], told = values[at] + 1, more
-    _TOLD = (notes, links_reach, told)
-    return copy.deepcopy(told)
+    return told
+
+
+# What the hint of a search names: a key this many notes carry, a text of at most so many values.
+_HINT_NOTES, _HINT_VALUES, _HINT_KEYS, _HINT_SIZE = 3, 12, 6, 600
+# A key that can be written in a criterion and in an `order` as it is.
+_WRITABLE = re.compile(r"\w[\w .-]*")
+
+
+class Tally:
+    """How many notes say what under each key, for every folder, kept up to
+    date a note at a time: gathering 5,451 notes anew is 0.2 s, and a search
+    carries the hint made of this."""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, float] = {}  # the walk it is of: path -> mtime
+        self.unsettled: set[str] = set()  # notes too young to be known by their time
+        self._closed: set[str] = set()  # notes that could not be opened: their permission may come back and move no time
+        self._notes: dict[str, _Note] = {}
+        self._folders: dict[str, dict[str, _Key]] = {}
+
+    def changed(self, seen: Mapping[str, float]) -> set[str]:
+        """The notes to read before this is of the walk `seen`, those that could not be opened apart."""
+        moved = {rel for rel, _ in seen.items() ^ self.seen.items() if rel.lower().endswith(".md")} if seen != self.seen else set()
+        return moved | self.unsettled
+
+    def update(self, seen: dict[str, float], where: Callable[[str], Walked | None]) -> None:
+        """Brings this to the walk `seen`; `where` gives a note's place and stat, None when it has none now."""
+        for rel in self.changed(seen) | self._closed:
+            if (old := self._notes.pop(rel, None)) is not None:
+                self._count(rel, old, -1)
+            self.unsettled.discard(rel)
+            self._closed.discard(rel)
+            if rel not in seen:
+                continue
+            if (at := where(rel)) is None:
+                self._closed.add(rel)
+                continue
+            for _, note in _notes([at]):
+                self._notes[rel] = note
+                self._count(rel, note, 1)
+                if _MEMO.get(os.fspath(at[1])) is not note:
+                    (self.unsettled if note.mtime_ns else self._closed).add(rel)
+        self.seen = seen
+
+    def _count(self, rel: str, note: _Note, by: int) -> None:
+        said = list(_each_key(note))
+        for folder in accumulate(rel.lower().split("/")[:-1], "{}/{}".format, initial=""):
+            _add(self._folders.setdefault(folder.lstrip("/"), {}), said, by)
+
+    def hint(self, folder: str) -> list[str]:
+        """The keys worth asking by under `folder`, each with its kind and how many notes carry it and no value; then the
+        calls that ask, and how many keys were left out. [] when no key is worth it."""
+        folder = folder.strip("/").lower()
+        keys = self._folders.get(folder, {})
+        # `prop` counts a folder's own note, `Rossi.md` beside `Rossi/`, as in it
+        beside = [said for rel, note in self._notes.items() if rel.lower() == folder + ".md" for said in _each_key(note)] if folder else []
+        _add(keys, beside, 1)
+        try:
+            return _hint(keys)
+        finally:
+            _add(keys, beside, -1)
+
+
+def _add(keys: dict[str, _Key], said: Iterable[tuple[str, list[tuple[str, str]]]], by: int) -> None:
+    """Counts one note in (`by` 1) or out (-1). Only what `_hint` tells: no text of a date, a number or a link."""
+    for name, values in said:
+        key = keys.setdefault(name, _Key())
+        key.notes += by
+        for counts, of_note in ((key.kinds, Counter(kind for kind, _ in values)),
+                                (key.values, {text.casefold(): 1 for kind, text in values if kind == "text"})):
+            for what, times in of_note.items():
+                counts[what] += by * times
+                if not counts[what]:
+                    del counts[what]
+        if not key.notes:
+            del keys[name]
+
+
+def _hint(keys: Mapping[str, _Key]) -> list[str]:
+    named = []
+    for name, key in sorted(keys.items(), key=lambda item: (-item[1].notes, item[0])):
+        kind = _kind(key.kinds)
+        if key.notes < _HINT_NOTES or (kind == "text" and not 0 < len(key.values) <= _HINT_VALUES):
+            continue
+        said = {"text": f"text, {len(key.values)} value{'s' * (len(key.values) > 1)}",
+                "mixed": ", ".join(f"{part} {count:,}" for part, count in _commonest(key.kinds))}.get(kind, kind)
+        short = name if len(name) <= _LONG else name[:_LONG - 1] + "…"
+        named.append((name, key, f"{short} ({said}): {key.notes:,} notes"))
+    for most in range(min(_HINT_KEYS, len(named)), 0, -1):
+        lines = [line for _, _, line in named[:most]] + [_calls(named[:most], len(keys) - most)]
+        if len(json.dumps(lines, ensure_ascii=False)) <= _HINT_SIZE:
+            return lines
+    return []
+
+
+def _calls(named: list[tuple[str, _Key, str]], left_out: int) -> str:
+    """How to ask, by a key of these that is a date or a number when there is one."""
+    ask, order = '"key: value"', ""
+    for name, key, _ in named:
+        by_date, by_number = (key.kinds[kind] * 2 > key.kinds.total() for kind in ("date", "number"))
+        if (by_date or by_number) and len(name) <= _LONG and _WRITABLE.fullmatch(name):
+            ask += f', "{name} >= {"2026-12-23" if by_date else 10}"'
+            order = f'; in order: silica_files(prop=[...], order="{name}")'
+            break
+    more = f"; {left_out} more key{'s' * (left_out > 1)} in silica_files()" if left_out else ""
+    return f"narrow with prop=[{ask}]{order}{more}"

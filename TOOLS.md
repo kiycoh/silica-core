@@ -279,7 +279,7 @@ Reply: `{query, hits: [{path, section, line, version, score, matched_terms, cove
 same_text?: [{path, section}], same_text_count?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
-prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?}, index}`.
+prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, properties?}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index
@@ -309,6 +309,29 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?}, index}`.
   itself passes no filter. Cost on 2,170 notes: 2 to 8 ms over the 16 to 23 of
   the same search without it, and 0.2 s once in a process (2026-12-13). A
   property of the note that lists a cut book's parts does not reach the parts.
+- `scope.prop_values` is there only when a criterion that no note passed names a
+  key that notes here carry: that key as `properties` of a listing has it, with
+  its values or its range and no `to`. Each such criterion gets one answer: a
+  line in `prop_hints` when it was likely meant otherwise, its key in
+  `prop_unknown` when no note carries it, its key's values otherwise.
+- `scope.properties` is there when no `prop` was sent and the notes under
+  `folder` carry a key worth asking by: in 3 notes or more, and a date, a
+  number, a link or a mix with these, or a text of at most 12 values. One line a
+  key, those most notes carry first, with its kind and no value of it:
+
+  ```
+  ["type (text, 3 values): 412 notes", "last modified (date 3,629, text 362): 3,991 notes",
+   "people (link): 40 notes", "narrow with prop=[\"key: value\", \"last modified >= 2026-12-23\"]; in order: silica_files(prop=[...], order=\"last modified\"); 4 more keys in silica_files()"]
+  ```
+
+  At most 6 keys and 600 characters as JSON; the last line names the calls, by a
+  key that is mostly dates or numbers when one is named, and counts the keys left
+  out. The warm-up of `--retrieval local-hybrid` gathers them in the background
+  and no search waits: until then, and in a server or a process without that
+  warm-up, there is no such field. A search then reads the notes whose time moved
+  since, up to the 50 it refreshes of the index; past that the field is absent
+  while they are gathered anew. An edit that leaves a note's time as it was is
+  not seen, as the index does not see it. `Engine.search` never carries it.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and

@@ -259,6 +259,8 @@ def warm_up() -> threading.Thread:
             if not enabled():
                 _MODE["state"] = "off"
                 return
+            if load() is None:  # minutes of building are ahead, and no search waits for them
+                core.gather_properties()
             _tell_of_other_vectors()
             _LEXICAL.set()
             if _local_model():
@@ -278,6 +280,7 @@ def warm_up() -> threading.Thread:
         finally:
             _LEXICAL.set()
             _SETTLED.set()
+            core.gather_properties()  # last: it holds back no search
         if _MODE["state"] == "ready":
             fetch_code_words()  # after `ready`: the search goes without until it lands
 

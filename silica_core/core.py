@@ -1536,6 +1536,64 @@ _PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g.
          "`silica_files(order=\"due\")` lists them in that order. `scope.prop_unknown` in the reply names the keys no note carries")
 
 
+_TALLY: tuple[Path, properties.Tally] | None = None  # of this root, once gathered
+_GATHERING, _TALLYING = threading.Lock(), threading.Lock()  # one gathers at a time; one brings it up to date
+
+
+def gather_properties() -> None:
+    """Reads the notes' properties for the hint a search carries, unless they
+    are: 0.8 s on 5,451 notes nobody read yet (2026-12-23). The server's start
+    does it and no search waits for it."""
+    global _TALLY
+    with _GATHERING:
+        root = _root()
+        if _TALLY is not None and _TALLY[0] == root:
+            return
+        walked: list[properties.Walked] = []
+        unlisted: dict[str, str] = {}
+        live, _unextracted = _inventory(walked=walked, unlisted=unlisted)
+        tally = properties.Tally()
+        tally.update(_without_refused(live, unlisted), {at[0]: at for at in walked}.get)
+        _TALLY = (root, tally)
+
+
+def _gather_apart() -> None:
+    threading.Thread(target=gather_properties, name="silica-properties", daemon=True).start()
+
+
+def _without_refused(live: dict[str, float], unlisted: dict[str, str]) -> dict[str, float]:
+    """`live` without what the system refused, which the index still holds."""
+    refused = _refused(live, unlisted)
+    return {rel: mtime for rel, mtime in live.items() if rel not in refused} if refused else live
+
+
+def _properties_hint(scope: str, live: dict[str, float], unlisted: dict[str, str]) -> list[str]:
+    """Which properties the notes under `scope` can be asked by, from the walk
+    this search made; [] while nobody has gathered them. The notes changed
+    since are read here, as many as a search refreshes of the index; more are
+    gathered anew apart, and this says nothing until they are."""
+    global _TALLY
+    kept = _TALLY
+    if kept is None or kept[0] != _root() or not _TALLYING.acquire(blocking=False):
+        return []
+    try:
+        root, tally = kept
+        seen = _without_refused(live, unlisted)
+        if len(tally.changed(seen)) > STALE_BUDGET:
+            _TALLY = None
+            _gather_apart()
+            return []
+
+        def where(rel: str) -> properties.Walked | None:
+            full = str(root / rel)
+            return None if (st := _stat(full)) is None else (rel, full, st)
+
+        tally.update(seen, where)
+        return tally.hint(scope)
+    finally:
+        _TALLYING.release()
+
+
 def _bad_prop(prop: list[str] | None, order: str = "") -> dict | None:
     """The tools' answer to a criterion or an order `Engine` raises on."""
     try:
@@ -1971,15 +2029,16 @@ def silica_search(
     found carries `dense` and coverage 0. In a source tree a hit's `section`
     is the symbol, `span` its lines, and `silica_read(path,
     section=<symbol>)` serves its body."""
-    return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop)
+    return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop, tell_properties=True)
 
 
 def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = None, width: int = 600,
                 queries: list[str] | None = None, exclude: list[str] | None = None,
-                within: list[str] | None = None, prop: list[str] | None = None) -> dict:
+                within: list[str] | None = None, prop: list[str] | None = None, tell_properties: bool = False) -> dict:
     """`silica_search` with an allow-list. Kept apart so the MCP tool's
     schema, which the agent pins, never shows `within`: the list is a
-    caller's permission boundary, not a model's choice."""
+    caller's permission boundary, not a model's choice. `tell_properties` is
+    the tool's, which has no list: the hint is of the whole root's notes."""
     asked = properties.parse_criteria(prop)
     allowed = _admission(within)
     scope = ""
@@ -2010,12 +2069,17 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = 
     while index_state(live=live)["state"] == "cold" and embeddings.warmup_state()["state"] == "warming":
         embeddings.wait_lexical(0.5)
     # before the lock too: the first filter of a process reads every note
-    matched = properties.matching(properties.read_notes(w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
+    notes = properties.read_notes(w for w in walked if _paths.in_folder(w[0], scope)) if asked else {}
+    matched = properties.matching(notes, asked) if asked else None
     with _STORE_RW:
         reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, _refused(live, unlisted), exclude, within,
                         None if matched is None else matched.paths)
     if matched is not None:
         reply["scope"].update(_prop_scope(prop, matched))
+        if matched.barren:
+            reply["scope"]["prop_values"] = properties.values_of(notes, matched.barren)
+    elif tell_properties and (hint := _properties_hint(scope, live, unlisted)):
+        reply["scope"]["properties"] = hint
     return reply
 
 
