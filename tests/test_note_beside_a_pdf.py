@@ -173,3 +173,51 @@ def test_the_note_still_stands_for_a_file_with_no_text_of_its_own(root):
     for path in ("dam.pdf", "film.mp4"):
         assert root.rows()[path]["status"] == "excluded" and root.core.silica_read(path)["path"].endswith(".md")
     assert root.core.index_state()["state"] == "ready"
+
+
+def listed(source_file: object, flag: str = "document: true\n") -> str:
+    """The note silica-agent leaves beside a long PDF it cut on a laptop: no hash and none of the text."""
+    return f'---\n{flag}source_file: "{source_file}"\n---\nThe 2 parts of dam.pdf, in order.\n\n- [[dam-1-part]] (pages 1 to 1)\n- [[dam-2-part]] (pages 2 to 2)\n'
+
+
+def cut(root, note: str) -> None:
+    (root.folder / "dam").mkdir()
+    for n, page in enumerate(PAGES, 1):
+        write(root.folder / "dam" / f"dam-{n}-part.md", f'---\nsource_file: "{root.folder / "dam.pdf"}"\n---\n{page}\n')
+    write(root.folder / "dam.md", note)
+
+
+@pytest.mark.parametrize("named", ["absolute", "relative", "of another machine"])
+def test_a_long_pdf_cut_into_parts_with_no_hash_is_indexed_by_its_parts_alone(root, named):
+    cut(root, listed({"absolute": root.folder / "dam.pdf", "relative": "dam.pdf", "of another machine": "/srv/old/dam.pdf"}[named]))
+    assert root.rows()["dam.pdf"]["reason"] == "converted: dam.md", "before any index too"
+    assert root.found("turbine shaft crack") == ["dam/dam-1-part.md"]
+    assert root.rows()["dam.pdf"] == {"status": "excluded", "reason": "converted: dam.md", "source_state": "unverifiable"}
+    assert root.counts()["indexed"] == 3 and root.core.silica_read("dam.pdf")["path"] == "dam.md"
+
+
+@pytest.mark.parametrize("named", ["other.pdf", "sub/dam.pdf", "gone.pdf"])
+def test_a_list_that_names_another_pdf_does_not_stand_for_this_one(root, named):
+    (root.folder / "sub").mkdir()
+    for other in ("other.pdf", "sub/dam.pdf"):
+        (root.folder / other).write_bytes(pdf_bytes(["Another text altogether."]))
+    write(root.folder / "dam.md", listed(named))
+    assert root.found("turbine shaft crack") == ["dam.pdf"] and root.rows()["dam.pdf"] == {"status": "indexed"}
+
+
+def test_a_list_that_names_a_pdf_outside_the_list_of_paths_does_not_stand(root):
+    (root.folder / "sub").mkdir()
+    (root.folder / "sub/dam.pdf").write_bytes(pdf_bytes(["Another text altogether."]))
+    write(root.folder / "dam.md", listed("sub/dam.pdf"))
+    within = ["dam.md", "dam.pdf"]
+    for _ in range(2):  # before any index, then after it
+        assert root.core._run_read("dam.pdf", within=within)["path"] == "dam.pdf"
+        root.core.build_index()
+    assert root.rows(within=within)["dam.pdf"] == {"status": "indexed"}
+
+
+def test_a_note_that_names_the_pdf_and_is_no_list_is_judged_by_its_text(root):
+    write(root.folder / "dam.md", listed("dam.pdf", flag=""), at=1_700_000_000)
+    assert root.found("turbine shaft crack") == ["dam.pdf"]
+    write(root.folder / "dam.md", listed("dam.pdf", flag="") + TEXT, at=1_700_000_100)
+    assert root.found("turbine shaft crack") == ["dam.md"]

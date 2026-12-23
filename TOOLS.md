@@ -120,10 +120,12 @@ the index is cold.
 A PDF is indexed from its own text layer, one section per page, with no
 conversion step and no file written beside it. A `.md` of the same name next
 to the PDF is indexed in its place when it is its conversion: it carries the
-`source_sha256` a conversion writes, or, with no hash, it holds the PDF's text
-(at least 15% of its distinct runs of three words, of ten runs or more). A note
-written about the PDF does neither: both are indexed, each under its own path,
-and neither is called converted. The build judges a pair once and keeps the
+`source_sha256` a conversion writes; or it is the list of the parts the PDF was
+cut into (`document: true`, and a `source_file` that names the PDF); or it holds
+the PDF's text (at least 15% of its distinct runs of three words, of ten runs or
+more). A note written about the PDF does none of these, though it may name it:
+both are indexed, each under its own path, and neither is called converted. The
+build judges a pair once and keeps the
 verdict until either file changes; until it has, the PDF is `changed`. A PDF
 with no text layer, and a file that is not a PDF, have no text to compare: the
 note beside them stands for them, whatever it says.

@@ -317,19 +317,28 @@ def _judge(rel: str, full: Path, sidecar: Path) -> bool | None:
         note = _read(sidecar)
     except OSError:
         return None
-    if _says_converted(note):
+    if _says_converted(rel, full, note):
         return True
     text = _pdf_text(rel, full)[0]
     return not text or _holds_text(note, text)
 
 
-def _says_converted(note: str) -> bool:
+def _says_converted(rel: str, full: Path, note: str) -> bool:
+    """Whether the note itself says it stands for the file: it carries the
+    conversion's hash, or it is the list of the file's parts, as silica-agent
+    leaves one beside a long PDF with no hash (`document: true` and the PDF's
+    name). Not `source_file` alone: a summary can name the PDF it is about."""
     from silica_core.kernel.write.frontmatter import split
 
-    if "source_sha256" not in note:  # before the YAML, as `_conversion_of` does
+    if "source_sha256" not in note and "document" not in note:  # before the YAML, as `_conversion_of` does
         return False
     data = split(note)[0]
-    return isinstance(data, dict) and bool(data.get("source_sha256"))
+    if not isinstance(data, dict):
+        return False
+    named = data.get("source_file")
+    return bool(data.get("source_sha256")) or (
+        bool(data.get("document")) and isinstance(named, str) and Path(named).name == full.name
+        and _original_of(full.with_suffix(".md"), named) == rel)
 
 
 def _left_out(meta: dict, live: dict[str, float]) -> bool:
@@ -401,7 +410,6 @@ def _conversion_of(md_full: Path, text: str,
     root, else a sibling with the same stem and a convertible suffix (a vault
     moved since the conversion); neither found is `unverifiable`."""
     from silica_core.kernel.write.frontmatter import split
-    from silica_core.sources.convert import DOC_EXTS
 
     # Only a conversion writes the key, and a key is in the text before it is
     # in the YAML: parsing every note's frontmatter was 0.45 of the 0.50 s a
@@ -411,7 +419,15 @@ def _conversion_of(md_full: Path, text: str,
     data, _raw, _body = split(text)
     if not isinstance(data, dict) or not data.get("source_sha256"):
         return None, None
-    named = data.get("source_file")
+    rel = _original_of(md_full, data.get("source_file"), allowed)
+    return (rel, _source_state(_root() / rel, text)) if rel else (None, "unverifiable")
+
+
+def _original_of(md_full: Path, named: object, allowed: Callable[[str], bool] | None = None) -> str | None:
+    """The file `named`, a note's `source_file`, when it is under the root,
+    else the note's sibling (`_conversion_of`)."""
+    from silica_core.sources.convert import DOC_EXTS
+
     root = _root()
     for cand in ([Path(named)] if isinstance(named, str) and named else []) + [md_full.with_suffix(e) for e in DOC_EXTS]:
         try:
@@ -421,8 +437,8 @@ def _conversion_of(md_full: Path, text: str,
         if allowed is not None and not allowed(rel):
             continue  # outside an allow-list: never stat or hash it, as if absent
         if (root / rel).is_file():
-            return rel, _source_state(root / rel, text)
-    return None, "unverifiable"
+            return rel
+    return None
 
 
 def _head(full: Path, limit: int = 65536) -> str:
@@ -1726,7 +1742,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
             admitted = _sidecar_of(full, allowed)
             stands = admitted and _kept_verdict(rel, full, admitted, beside)
             if admitted and stands is None:  # only the build opens the PDF: until then it reads `changed`
-                stands = _says_converted(_head(admitted))
+                stands = _says_converted(rel, full, _head(admitted))
             if stands:
                 converted = _read(sidecar)
                 row.update(status="excluded", reason=f"converted: {sidecar.relative_to(root).as_posix()}",
