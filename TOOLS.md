@@ -46,7 +46,7 @@ exactly one `status`:
 |---|---|
 | `indexed` | text is in the index and matches the file on disk |
 | `changed` | on disk it differs from what the index holds |
-| `excluded` | not read by the index: an ignore rule (a built-in noise folder, or a file or folder `.silicaignore` names), a hidden name, a type the index does not read, or a source already converted to a `.md` beside it (`reason` says which) |
+| `excluded` | not read by the index: an ignore rule (a built-in noise folder, or a file or folder `.silicaignore` names), a hidden name, a type the index does not read, or a source a `.md` of the same name beside it stands for (`reason` says which) |
 | `failed` | read or conversion failed, or the system refused to list a folder (its path ends in `/`, and only `status="failed"` shows the row; the counts have it) or to say anything of a file; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
@@ -118,8 +118,17 @@ index miss" before trusting a search. `total` counts files on disk even when
 the index is cold.
 
 A PDF is indexed from its own text layer, one section per page, with no
-conversion step and no file written beside it. A `.md` sitting next to the
-PDF overrides that: the sidecar is the note, the PDF reads as `excluded:
+conversion step and no file written beside it. A `.md` of the same name next
+to the PDF is indexed in its place when it is its conversion: it carries the
+`source_sha256` a conversion writes, or, with no hash, it holds the PDF's text
+(at least 15% of its distinct runs of three words, of ten runs or more). A note
+written about the PDF does neither: both are indexed, each under its own path,
+and neither is called converted. The build judges a pair once and keeps the
+verdict until either file changes; until it has, the PDF is `changed`. A PDF
+with no text layer, and a file that is not a PDF, have no text to compare: the
+note beside them stands for them, whatever it says.
+
+Where the `.md` stands for the PDF, it is the note, the PDF reads as `excluded:
 converted`, and both rows — the PDF's and the sidecar's, which is the path
 a search hit carries — say `source_state`: `current` when the original
 still hashes to the `source_sha256` the conversion wrote into the sidecar's
@@ -506,7 +515,8 @@ extract_path?}`.
   verbatim. It is a cache — rebuilt when the PDF changes, under no `version`
   guard — so a citation still goes through the tool.
 - A binary source with an extracted `.md` beside it is served from that
-  sidecar instead, and then `pages`, `page_map` and `extract_path` are null.
+  sidecar instead (for a PDF, only when it is its conversion: section 1 says
+  how that is told; a note about the PDF leaves its own text served), and then `pages`, `page_map` and `extract_path` are null.
   Either way `source` names the original, and `source_state` says whether it
   still hashes to what the conversion recorded (`current`, `stale`,
   `unverifiable`, as in `silica_files`). Reading the sidecar by its own path,

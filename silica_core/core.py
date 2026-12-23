@@ -279,6 +279,68 @@ def _sidecar_of(full: Path, allowed: Callable[[str], bool] | None = None) -> Pat
     return None
 
 
+# How much of a PDF a note with no hash must hold to stand for it: this share of the PDF's distinct runs of three
+# words. Of 97 pairs labelled blind (2026-12-23), the 56 notes about a PDF hold 0.07 at most and the 35 conversions
+# 0.20 at least; the text of another document on the same theme 0.10, where single words reach 0.71. Of a PDF with
+# fewer runs the share says nothing: a title page is all in any note that quotes the title.
+_HELD_SHARE = 0.15
+_FEWEST_RUNS = 10
+
+
+def _holds_text(note: str, text: str) -> bool:
+    def runs(t: str) -> set[tuple[str, str, str]]:
+        words = _tokens(t)
+        return set(zip(words, words[1:], words[2:]))
+
+    own = runs(text)
+    return len(own) >= _FEWEST_RUNS and len(own & runs(note)) >= _HELD_SHARE * len(own)
+
+
+def _kept_verdict(rel: str, full: Path, sidecar: Path, beside: dict[str, list]) -> bool | None:
+    """Whether the `.md` beside a file stands for it: read and indexed in its
+    place. For a PDF, what the build found and keeps (`beside` in the stamps
+    file: the two mtimes it judged, and the verdict), None when either moved or
+    it never looked. Any other file has no text the core can read, so what is
+    beside it is all there is."""
+    if full.suffix.lower() != ".pdf":
+        return True
+    pdf, note = _stat(full), _stat(sidecar)
+    kept = beside.get(rel)
+    return kept[2] if kept and pdf and note and kept[:2] == [pdf.st_mtime, note.st_mtime] else None
+
+
+def _judge(rel: str, full: Path, sidecar: Path) -> bool | None:
+    """The verdict on a PDF's note, from the two files: it stands when it says
+    it is a conversion, when it holds the PDF's text, or when the PDF has none
+    a search could miss. None when the note cannot be read."""
+    try:
+        note = _read(sidecar)
+    except OSError:
+        return None
+    if _says_converted(note):
+        return True
+    text = _pdf_text(rel, full)[0]
+    return not text or _holds_text(note, text)
+
+
+def _says_converted(note: str) -> bool:
+    from silica_core.kernel.write.frontmatter import split
+
+    if "source_sha256" not in note:  # before the YAML, as `_conversion_of` does
+        return False
+    data = split(note)[0]
+    return isinstance(data, dict) and bool(data.get("source_sha256"))
+
+
+def _left_out(meta: dict, live: dict[str, float]) -> bool:
+    """Whether the index misses PDFs because of the note beside them: built
+    before the verdicts, or by an older version sharing the folder."""
+    beside, stamps = meta.get("beside"), meta.get("stamps", {})
+    if beside is None:
+        return any(rel.lower().endswith(".pdf") and rel not in stamps and rel[:-4] + ".md" in live for rel in live)
+    return any(not kept[2] and rel in live and rel not in stamps for rel, kept in beside.items())
+
+
 def _rel(path: str) -> str:
     """Root-relative posix path. ValueError when `path` escapes the root
     through `..` or a symlink (contain_in_vault resolves both)."""
@@ -817,9 +879,10 @@ def _walk(base: Path | None = None, allowed: Callable[[str], bool] | None = None
 
 
 def _notes() -> dict[str, float]:
-    """rel -> mtime for every document the index reads: notes, and PDFs with
-    no extracted `.md` beside them — that sidecar is the note, and indexing
-    both would double it. The one stat per file happens here, so
+    """rel -> mtime for every document the index reads: notes, and PDFs no
+    `.md` beside them stands for (`_kept_verdict`; one not judged yet is here
+    for the build to judge) — that sidecar is the note, and indexing both
+    would double it. The one stat per file happens here, so
     `index_state` and `build_index` given this dict never walk again."""
     return _inventory()[0]
 
@@ -845,17 +908,22 @@ def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None =
     unlisted = {} if unlisted is None else unlisted
     out: dict[str, float] = {}
     unextracted: list[str] = []
+    beside: dict[str, list] | None = None  # read at the first PDF with a note beside it: most folders have none
     for rel, path in _walk_strings(base, allowed, unlisted):
         if path is None:
             continue
         suffix = os.path.splitext(path)[1].lower()
-        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and _sidecar_of(Path(path), allowed) is None):
+        sidecar = _sidecar_of(Path(path), allowed) if suffix == ".pdf" else None
+        if sidecar and beside is None:
+            beside = _kept_meta().get("beside", {})
+        if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and not (
+                sidecar and _kept_verdict(rel, Path(path), sidecar, beside or {}))):
             if (st := _stat(path, rel, unlisted)) is None:
                 continue
             out[rel] = st.st_mtime
             if walked is not None:
                 walked.append((rel, path, st))
-            if allowed is not None and suffix == ".pdf" and Path(path).with_suffix(".md").is_file() \
+            if allowed is not None and suffix == ".pdf" and sidecar is None and Path(path).with_suffix(".md").is_file() \
                     and not _pdf_text(rel, Path(path))[0]:
                 unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
         elif _is_code(rel):
@@ -1326,7 +1394,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
     embed_again = rebuild
     rebuild = rebuild or not meta.get("built_at")
     if rebuild:
-        meta = {"built_at": None, "stamps": {}, "no_text": {}, "sources": {}, "source_at": {}, "unread_pages": {},
+        meta = {"built_at": None, "stamps": {}, "no_text": {}, "beside": {}, "sources": {}, "source_at": {}, "unread_pages": {},
                 "tokenizer": TOKENIZER_VERSION, "code_rules": _CODE_RULES}
     with _STORE_RW:  # the store is filled here; no search reads it meanwhile
         store = get_store(_index_name())
@@ -1341,6 +1409,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             shutil.rmtree(_paths.index_dir() / "sections", ignore_errors=True)
         stamps: dict[str, float] = meta["stamps"]
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
+        # PDF with a `.md` beside it -> [its mtime, the note's, whether the note stands for it] (`_kept_verdict`)
+        beside: dict[str, list] = meta.setdefault("beside", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
         code_at: dict[str, float] = meta.setdefault("code_at", {})  # code file -> its stamp when these rules cut it
         nameless: dict[str, str] = meta.setdefault("no_parser", {})  # code file -> the grammar that could not be had, for `doctor`
@@ -1390,8 +1460,10 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         changed = 0
         failed: dict[str, str] = {}
         last_flush, spacing = time.monotonic(), _FLUSH_S
+        notes = {rel: note for rel in live if rel.lower().endswith(".pdf") and (note := _sidecar_of(root / rel))}
         todo = [(rel, mt) for rel, mt in live.items()
-                if rebuild or not (stamps.get(rel) == mt or skipped.get(rel, {}).get("mtime") == mt)]
+                if rebuild or not (stamps.get(rel) == mt or skipped.get(rel, {}).get("mtime") == mt)
+                or (rel in notes and _kept_verdict(rel, root / rel, notes[rel], beside) is None)]
         for done, (rel, mt) in enumerate(_cut_ahead(todo), 1):
             # Here and not at the end of the loop, which a code file and a scan never reach
             if done > 1 and (began := time.monotonic()) - last_flush > spacing:
@@ -1401,6 +1473,18 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             if progress:
                 progress("index", done - 1, len(todo))
             if rel.lower().endswith(".pdf"):
+                if note := notes.get(rel):
+                    note_at = _stat(note)  # before the read: a note edited meanwhile is judged again
+                    if (stands := _kept_verdict(rel, root / rel, note, beside)) is None \
+                            and (stands := _judge(rel, root / rel, note)) is not None and note_at:
+                        beside[rel] = [mt, note_at.st_mtime, stands]
+                    if stands:
+                        skipped.pop(rel, None)
+                        if stamps.pop(rel, None) is not None:
+                            store.remove(rel)
+                        _extract_cache(rel).unlink(missing_ok=True)
+                        _sections_file(rel).unlink(missing_ok=True)
+                        continue
                 text, _pages, reason = _pdf_text(rel, root / rel)
                 if not text:  # a scan, or a PDF PDFium could not open: `unconverted`, never indexed
                     skipped[rel] = {"mtime": mt, "reason": reason}
@@ -1454,6 +1538,8 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             nameless.pop(gone, None)
             _extract_cache(gone).unlink(missing_ok=True)  # a deleted PDF leaves no extraction behind
             _sections_file(gone).unlink(missing_ok=True)  # nor a deleted document its sections
+        for gone in [p for p in beside if p not in live and not os.path.isfile(root / p)]:
+            beside.pop(gone)
         for gone in [p for p in store.paths() if _split_key(p)[0] not in live]:
             store.remove(gone)
         # also what a 0.13.0 process sharing the folder unstamped without knowing these maps
@@ -1597,6 +1683,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     meta = _load_meta()
     stamps = meta.get("stamps", {})
     skipped = meta.get("no_text", {})
+    beside = meta.get("beside", {})
     failed = _failures()
     entries: list[dict] = []
     partly: dict[str, int] = {}  # document -> how many of its pages nobody read; a PDF and its .md are one
@@ -1636,7 +1723,11 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         elif suffix in DOC_EXTS and suffix not in IMG_EXTS:
             sidecar = full.with_suffix(".md")
             skip = skipped.get(rel, {})
-            if _sidecar_of(full, allowed):
+            admitted = _sidecar_of(full, allowed)
+            stands = admitted and _kept_verdict(rel, full, admitted, beside)
+            if admitted and stands is None:  # only the build opens the PDF: until then it reads `changed`
+                stands = _says_converted(_head(admitted))
+            if stands:
                 converted = _read(sidecar)
                 row.update(status="excluded", reason=f"converted: {sidecar.relative_to(root).as_posix()}",
                            source_state=_source_state(full, converted))
@@ -1645,7 +1736,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
                     partly[rel] = len(page_list(noted))
             elif suffix != ".pdf":
                 row.update(status="unconverted", reason=_NO_SIDECAR)
-            elif sidecar.is_file():
+            elif admitted is None and stamps.get(rel) != st.st_mtime and sidecar.is_file():
                 # the index holds the sidecar, which the list does not admit, not
                 # this PDF: its own text layer says what it is
                 # A text layer reads "changed" and a scoped search cannot find it: the
@@ -2059,7 +2150,9 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
             or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))
             # however many: a unit is found by where it starts, and none starts where the older cut put it
-            or _to_recut(meta, live)):
+            or _to_recut(meta, live)
+            # however many too: none of these PDFs can be found, and nothing in a reply says so
+            or (state["state"] == "stale" and _left_out(meta, live))):
         # `wait=False`: another process mid-build is served around, not waited for
         state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
         meta = _kept_meta()
@@ -2616,7 +2709,11 @@ def _served(rel: str, allowed: Callable[[str], bool] | None = None, asked: str =
     else:
         sidecar = full.with_suffix(".md")
         # a sidecar outside the list is not beside the file, as in a root without it
-        if _sidecar_of(full, allowed):
+        admitted = _sidecar_of(full, allowed)
+        stands = admitted and _kept_verdict(rel, full, admitted, _kept_meta().get("beside", {}))
+        if admitted and stands is None:
+            stands = _judge(rel, full, admitted)
+        if stands:
             text = _read(sidecar)
             source_state = _source_state(full, text)
             source, rel = rel, sidecar.relative_to(root).as_posix()
