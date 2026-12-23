@@ -28,8 +28,8 @@ def found(root: Path, *asked: str) -> list[str]:
     return sorted(matching(read_notes(walk_of(root)), parse_criteria(list(asked))).paths)
 
 
-def test_criterion_splits_at_the_first_colon_and_drops_quotes():
-    assert parse_criterion('Company: "[[Vivai Torrescura]]"') == ("company", "[[vivai torrescura]]")
+def test_criterion_splits_at_the_first_colon():
+    assert parse_criterion("Company: [[Vivai Torrescura]]") == ("company", "[[vivai torrescura]]")
     assert parse_criterion("url: https://a.example/x") == ("url", "https://a.example/x")
     for bad in ("status", "status:", ": open", "", 'status: ""'):
         with pytest.raises(ValueError, match="key: value"):
@@ -248,6 +248,10 @@ def test_the_quotes_around_a_value_are_dropped_in_pairs_and_a_stray_one_is_read_
         assert "open.md" in found(tmp_path, f"review: {asked}"), asked
     assert found(tmp_path, 'review: open"') == found(tmp_path, "review: 'open\"'") == ["inch.md", "open.md"]
     assert found(tmp_path, "review: open") == found(tmp_path, "review: 'open'") == ["open.md"]
+    note(tmp_path / "two.md", "review: \"'Foo' and 'Bar'\"")
+    note(tmp_path / "said.md", "review: '\"open\"'")
+    assert found(tmp_path, "review: 'Foo' and 'Bar'") == found(tmp_path, "review: \"'Foo' and 'Bar'\"") == ["two.md"]
+    assert found(tmp_path, 'review: "open"') == ["open.md", "said.md"] and found(tmp_path, "review: open") == ["open.md"]
     assert found(tmp_path, 'tags: "#law', 'who: [[A/Mario]]"') == ["open.md"]
     for only_quotes in ('"', "''", "'\"", "' '", "\"''\""):
         with pytest.raises(ValueError, match="key: value"):

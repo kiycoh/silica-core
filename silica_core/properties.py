@@ -159,13 +159,10 @@ def _bare(value: str) -> str:
 
 
 def parse_criterion(text: str) -> tuple[str, str]:
-    """`key: value` as both halves casefolded, a pair of quotes around the value
-    dropped: one with no partner may be the value's own, and `_accepted` reads it
-    both ways. Raises ValueError naming the text when a half is missing."""
+    """`key: value` as both halves casefolded, the value with its quotes, which
+    may be its own: `_accepted` reads it with and without. Raises ValueError naming the text when a half is missing."""
     key, _, value = text.partition(":")
     key, value = key.strip(), value.strip()
-    if value[:1] in ("'", '"') and value[-1] == value[0]:
-        value = value[1:-1].strip()
     if not (key and _bare(value)):
         raise ValueError('a property is asked for as "key: value", or compared with a date or a number '
                          f'as "due >= 2026-12-23", not {text!r}')
@@ -227,10 +224,12 @@ def _texts(key: str, value: Any) -> frozenset[str]:
 
 
 def _accepted(key: str, value: str) -> frozenset[str]:
-    """The texts that answer a criterion's value: itself, with the quotes left at
-    its ends and without, and, for a link, its path, for a tag, itself without the `#`. Never a link's name or a tag's
+    """The texts that answer a criterion's value: itself as written, without a pair
+    of quotes around it and without any at its ends, and, for a link, its path, for a tag, itself without the `#`. Never a link's name or a tag's
     ancestors: `[[A/Mario]]` would find `[[B/Mario]]`, `a/b` would find `a/c`."""
     texts = {value, _bare(value)}
+    if value[:1] in ("'", '"') and value[-1] == value[0]:
+        texts.add(value[1:-1].strip())
     return frozenset(texts | {_link_path(text) or (text.removeprefix("#") if key in _TAG_KEYS else text) for text in texts})
 
 
