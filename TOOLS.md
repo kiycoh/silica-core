@@ -95,7 +95,8 @@ out of a `since` listing, still counted in `excluded_dirs`.
 `prop` keeps only the notes whose frontmatter carries every `key: value` it
 lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
 prop_unreadable?, prop_uncomparable?, prop_hints?}`: the criteria as given, how many notes under `folder` pass
-them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping or cannot be
+them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping, nests over
+200 levels, writes out over a million characters by its aliases, or cannot be
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
 no value. Every number of the listing is then of the notes that pass: no row
