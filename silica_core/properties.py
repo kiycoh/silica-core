@@ -82,13 +82,17 @@ def _as_link(element: list[Any]) -> str:
 def _texts(key: str, value: Any) -> frozenset[str]:
     """A property's values as compared, a list being each of its elements;
     none when it holds none (`mail_from: ""` is a mail with no sender). A link
-    is also its path and its name, a tag each of its ancestors."""
+    is also its path and, written with quotes, its name; a tag each of its
+    ancestors."""
     texts: set[str] = set()
     for element in value if isinstance(value, list) else [value]:
         text = "" if element is None else str(element).strip().casefold()
-        path = _link_path(_as_link(element) if isinstance(element, list) else text)
-        texts |= {text, path, path.rpartition("/")[2].strip()}
-        if key in _TAG_KEYS and isinstance(element, str) and not path:
+        texts.add(text)
+        if isinstance(element, list):  # whole: `- [1/2]` is the same value to YAML, and is no note named 2
+            texts.add(_link_path(_as_link(element)))
+        elif path := _link_path(text):
+            texts |= {path, path.rpartition("/")[2].strip()}
+        elif key in _TAG_KEYS and isinstance(element, str):
             # shortcut: 16 ancestors, then the tag whole; more at a vault whose tags go deeper. Each is as long
             # as its depth, so 60 KB of `a/a/a/…` would be 0.9 GB of them.
             texts.update(accumulate(text.removeprefix("#").split("/", 16), "{}/{}".format))

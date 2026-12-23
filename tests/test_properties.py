@@ -128,12 +128,22 @@ def test_a_link_without_quotes_is_a_link(tmp_path):
     note(tmp_path / "listed.md", "people:\n  - [[Mario Rossi]]\n  - [[Anna]]")
     note(tmp_path / "day.md", "people: [[2026-12-23]]")
     note(tmp_path / "table.md", "people: [[mario rossi, 2], [anna, 4]]")  # lists of values, no link
-    assert found(tmp_path, "people: Mario Rossi") == ["inline.md", "listed.md"]
+    assert found(tmp_path, "people: Mario Rossi") == ["listed.md"]  # inline.md has a folder: only its path
     assert found(tmp_path, "people: [[People/Mario Rossi]]") == ["inline.md"]
     assert found(tmp_path, "people: anna") == ["listed.md"]
     assert found(tmp_path, "people: 2026-12-23") == ["day.md"]
     assert found(tmp_path, "people: ['Anna']") == []
     assert found(tmp_path, "people: [['Anna']]") == ["listed.md"]  # the text it was compared as before
+
+
+def test_a_nested_value_with_a_slash_is_found_whole_and_not_by_its_last_piece(tmp_path):
+    """`- [1/2]` and `key: [[1/2]]` are one value to YAML: which of them is a link, nothing says."""
+    note(tmp_path / "a.md", "ratio:\n  - [1/2]\nwhen:\n  - [23/12/2026]\nurl:\n  - [https://a.example/x]\n"
+                            "tags: [[cucina/spezie]]")
+    for asked in ("ratio: 2", "when: 2026", "url: x", "tags: spezie", "tags: cucina"):
+        assert found(tmp_path, asked) == [], asked
+    for asked in ("ratio: 1/2", "when: 23/12/2026", "url: https://a.example/x", "tags: cucina/spezie"):
+        assert found(tmp_path, asked) == ["a.md"], asked
 
 
 def test_a_list_that_holds_itself_is_no_link(tmp_path):
@@ -153,6 +163,16 @@ def test_a_tag_is_found_by_any_of_its_ancestors(tmp_path):
     assert found(tmp_path, "folder: cucina") == found(tmp_path, "url: https:") == []  # a path, not a tag
     assert found(tmp_path, "folder: cucina/spezie") == ["path.md"]
     assert holds({"tags": ["cucina/spezie"]}, "tags", "cucina") is True
+    assert holds({"tags": ["[[cucina/spezie]]"]}, "tags", "[[cucina") is False  # a link is not cut as a tag is
+
+
+def test_a_tag_answers_to_sixteen_ancestors_and_to_itself(tmp_path):
+    levels = [f"l{i}" for i in range(1, 19)]
+    note(tmp_path / "a17.md", "tags: " + "/".join(levels[:17]))
+    note(tmp_path / "a18.md", "tags: " + "/".join(levels))
+    assert found(tmp_path, "tags: " + "/".join(levels[:16])) == ["a17.md", "a18.md"]
+    assert found(tmp_path, "tags: " + "/".join(levels[:17])) == ["a17.md"]  # as itself, not as an ancestor
+    assert found(tmp_path, "tags: " + "/".join(levels)) == ["a18.md"]
 
 
 def test_a_tag_is_the_same_with_its_sign_and_without(tmp_path):

@@ -99,20 +99,23 @@ them (before `status` and `since`), the keys that no note there carries, and how
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
 no value. Every number of the listing is then of the notes that pass: no row
-for a PDF, a source file or a folder not entered. A value that is a link, with
-quotes or without, is found by its name and by its path: `"[[People/Mario
-Rossi|Mario]]"` passes `people: Mario Rossi`, `people: [[Mario Rossi]]` and
-`people: [[People/Mario Rossi]]`, not `people: [[Clients/Mario Rossi]]`; a path
-asked for does not pass a note that wrote `[[Mario Rossi]]` alone. A name is
-compared as text and looked up nowhere, so two notes of one name in two
-folders both answer to it. A link inside a longer text is that text; one with a
-comma and no quotes is two values to YAML and is found by neither. Under `tags`
-and `tag` a value is found by any of its first 16 ancestors too, and a `#`
-before it is dropped: `tags: cucina` passes `cucina/spezie`, `tags:
-cucina/spezie` does not pass `cucina` or `cucina/dolci`. `[]` is no filter. A
-criterion without both halves is `bad_argument`. The frontmatter is read from the disk at
-each call, again only for a note whose time or size moved, and is kept in the
-process, not in the index.
+for a PDF, a source file or a folder not entered. A value that is a link is
+found by its name and by its path: `"[[People/Mario Rossi|Mario]]"` passes
+`people: Mario Rossi`, `people: [[Mario Rossi]]` and `people: [[People/Mario
+Rossi]]`, not `people: [[Clients/Mario Rossi]]`; a path asked for does not pass
+a note that wrote `[[Mario Rossi]]` alone. A name is compared as text and
+looked up nowhere, so two notes of one name in two folders both answer to it. A
+link inside a longer text is that text. A link written without quotes is a list
+in a list to YAML, as an item `- [x]` is, and both are read as a link to `x`;
+one with a folder is then found by its whole path and not by its name, since `-
+[1/2]` is the same value. One with a comma or with `: ` inside (`[[Nota:
+due]]`) is no text to YAML and is found by neither. Under `tags` and `tag` a
+value is found by any of its first 16 ancestors too, and a `#` before it is
+dropped: `tags: cucina` passes `cucina/spezie`, `tags: cucina/spezie` does not
+pass `cucina` or `cucina/dolci`. `[]` is no filter. A criterion without both
+halves is `bad_argument`. The frontmatter is read from the disk at each call,
+again only for a note whose time or size moved, and is kept in the process, not
+in the index.
 
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
