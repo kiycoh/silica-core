@@ -316,8 +316,9 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
   `prop_unknown` when no note carries it, its key's values otherwise.
 - `scope.properties` is there when no `prop` was sent and the notes under
   `folder` carry a key worth asking by: in 3 notes or more, and a date, a
-  number, a link or a mix with these, or a text of at most 12 values. One line a
-  key, those most notes carry first, with its kind and no value of it:
+  number or a link in all or over half of its values, or else a text of at most
+  12 values. One line a key, those most notes carry first, with its kind and no
+  value of it:
 
   ```
   ["type (text, 3 values): 412 notes", "last modified (date 3,629, text 362): 3,991 notes",
@@ -326,12 +327,17 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
 
   At most 6 keys and 600 characters as JSON; the last line names the calls, by a
   key that is mostly dates or numbers when one is named, and counts the keys left
-  out. The warm-up of `--retrieval local-hybrid` gathers them in the background
-  and no search waits: until then, and in a server or a process without that
-  warm-up, there is no such field. A search then reads the notes whose time moved
-  since, up to the 50 it refreshes of the index; past that the field is absent
-  while they are gathered anew. An edit that leaves a note's time as it was is
-  not seen, as the index does not see it. `Engine.search` never carries it.
+  out. An MCP server gathers them in the background as it starts, after the
+  vectors it has are loaded, and no search waits: one that meets the gathering is slower, by 0.18 s on 5,451 notes, once
+  in a process. A search then reads the notes whose time moved since, up to the 50 it
+  refreshes of the index. An edit that leaves a note's time as it was is not
+  seen, as the index does not see it.
+
+  Its absence does not say that the notes have no properties. It is absent while
+  the server gathers them, at its start and again after more than 50 notes
+  changed at once; while another search brings them up to date; when no key is
+  worth naming; under `prop`; outside a server, as in the command line and
+  `Engine.search`. `silica_files()` always says which keys there are.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and

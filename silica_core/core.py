@@ -1557,7 +1557,7 @@ def gather_properties() -> None:
         _TALLY = (root, tally)
 
 
-def _gather_apart() -> None:
+def gather_properties_apart() -> None:
     threading.Thread(target=gather_properties, name="silica-properties", daemon=True).start()
 
 
@@ -1581,7 +1581,7 @@ def _properties_hint(scope: str, live: dict[str, float], unlisted: dict[str, str
         seen = _without_refused(live, unlisted)
         if len(tally.changed(seen)) > STALE_BUDGET:
             _TALLY = None
-            _gather_apart()
+            gather_properties_apart()
             return []
 
         def where(rel: str) -> properties.Walked | None:

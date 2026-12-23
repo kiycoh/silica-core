@@ -10,6 +10,7 @@ import threading
 import pytest
 
 from silica_core import core, embeddings, properties
+from silica_core.ui.mcp import configure_retrieval
 from tests.test_engine import _restore_engine_state  # noqa: F401
 from tests.test_property_vocabulary import key, vault as _vault
 from tests.test_search_by_property import write
@@ -84,11 +85,19 @@ def test_only_a_key_worth_asking_by_is_named(vault):
                       'narrow with prop=["key: value"]; 3 more keys in silica_files()']
 
 
+def test_a_mixed_key_is_what_over_half_of_its_values_are(vault):
+    """A `title` that is a year in four notes is a text, with as many values as titles."""
+    vault(many("title: T{i}\nsource: http://{i}\nrating: good\nhalf: 2026-01-0{i}", 9, at=1)
+          | many("title: 198{i}\nsource: '[[Book {i}]]'\nrating: {i}\nhalf: word", 9, at=10))
+    assert told() == ["half (text, 10 values): 18 notes", "rating (text, 10 values): 18 notes",
+                      'narrow with prop=["key: value"]; 2 more keys in silica_files()']
+
+
 def test_six_keys_and_six_hundred_characters_and_the_rest_is_counted(vault):
     vault(many("\n".join(f"key{i}: 2026-01-01" for i in range(9))))
     lines = told()
     assert [line.split(" ")[0] for line in lines[:-1]] == [f"key{i}" for i in range(6)] and lines[-1].endswith("; 3 more keys in silica_files()")
-    long = "\n".join(f"{i}{'k' * 200}: [2026-01-01, 5, '[[a]]', word, {{a: 1}}]" for i in range(9))
+    long = "\n".join(f"{i}{'k' * 200}: [2026-01-01, 2026-01-02, 2026-01-03, 2026-01-04, 2026-01-05, 5, '[[a]]', word, {{a: 1}}]" for i in range(9))
     vault(many(long, folder="long/") | many('"a\\"\\nb": 1\n"-c": 1\n"d:e": 1', folder="odd/"))
     lines = told(folder="long")
     assert len(json.dumps(lines, ensure_ascii=False)) <= 600 and 1 < len(lines) < 7 and "k" * 41 not in str(lines)
@@ -164,7 +173,7 @@ def test_a_search_never_waits_for_the_keys(vault, monkeypatch):
     assert told()
     monkeypatch.setattr(core, "STALE_BUDGET", 2)
     started = []
-    monkeypatch.setattr(core, "_gather_apart", lambda: started.append(1))
+    monkeypatch.setattr(core, "gather_properties_apart", lambda: started.append(1))
     for i in range(3):
         write(engine.root, f"n{i}.md", "type: Done", "An invoice.")
         os.utime(engine.root / f"n{i}.md", (1e9, 1e9))
@@ -176,13 +185,16 @@ def test_a_search_never_waits_for_the_keys(vault, monkeypatch):
         assert "properties" not in core.silica_search("invoice")["scope"]
 
 
-def test_the_servers_start_gathers_the_keys(vault, monkeypatch):
+@pytest.mark.parametrize("retrieval", ["lexical", "local-hybrid"])
+def test_a_servers_second_search_has_the_hint(vault, monkeypatch, retrieval):
     vault(many("type: Task"))
-    embeddings.set_retrieval("local-hybrid")
+    monkeypatch.setattr("silica_core.models.use_installed", lambda embedder: None)
     monkeypatch.setattr(embeddings, "enabled", lambda: False)
-    embeddings.warm_up().join(10)
+    warm_up = configure_retrieval(retrieval)
+    assert (warm_up is None) == (retrieval == "lexical")
+    core.silica_search("invoice")
     for thread in threading.enumerate():
-        if thread.name == "silica-properties":
+        if thread.name in ("silica-properties", "silica-warm-up"):
             thread.join(10)
     assert core.silica_search("invoice")["scope"]["properties"][0] == "type (text, 1 value): 3 notes"
 
@@ -229,13 +241,13 @@ def test_vectors_that_are_there_are_loaded_before_the_keys_are_gathered(vault, m
     monkeypatch.setattr(embeddings, "enabled", lambda: True)
     monkeypatch.setattr(embeddings, "_local_model", lambda: False)
     monkeypatch.setattr("silica_core.models.wait_first_answer", lambda url: None)
+    monkeypatch.setattr("silica_core.models.use_installed", lambda embedder: None)
     monkeypatch.setattr(core, "build_index", lambda embed=False: order.append("vectors" if embed else "words") or {})
-    monkeypatch.setattr(core, "_gather_apart", lambda: order.append("keys" if embeddings._LEXICAL.is_set() else "too soon"))
+    monkeypatch.setattr(core, "gather_properties_apart", lambda: order.append("keys" if embeddings._LEXICAL.is_set() else "too soon"))
     for held, expected in (({}, ["words", "vectors", "keys"]), (None, ["words", "keys", "vectors", "keys"])):
         order.clear()
         monkeypatch.setattr(embeddings, "load", lambda held=held: held)
-        embeddings.set_retrieval("local-hybrid")
-        embeddings.warm_up().join(10)
+        configure_retrieval("local-hybrid").join(10)
         assert order == expected
 
 
@@ -253,8 +265,8 @@ def test_keys_that_cannot_be_gathered_cost_the_search_nothing_else(vault, monkey
     def broken():
         raise RuntimeError("a frontmatter nobody thought of")
     monkeypatch.setattr(core, "gather_properties", broken)
-    embeddings.set_retrieval("local-hybrid")
-    embeddings.warm_up().join(10)
+    monkeypatch.setattr("silica_core.models.use_installed", lambda embedder: None)
+    configure_retrieval("local-hybrid").join(10)
     assert embeddings.warmup_state()["state"] == "ready" and fetched == [1]
 
 

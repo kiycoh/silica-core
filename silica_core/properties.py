@@ -623,12 +623,12 @@ class Tally:
 
 
 def _add(keys: dict[str, _Key], said: Iterable[tuple[str, list[tuple[str, str]]]], by: int) -> None:
-    """Counts one note in (`by` 1) or out (-1). Only what `_hint` tells: no text of a date, a number or a link."""
+    """Counts one note in (`by` 1) or out (-1), of what `_hint` tells."""
     for name, values in said:
         key = keys.setdefault(name, _Key())
         key.notes += by
         for counts, of_note in ((key.kinds, Counter(kind for kind, _ in values)),
-                                (key.values, {text.casefold(): 1 for kind, text in values if kind == "text"})):
+                                (key.values, {text.casefold(): 1 for _, text in values if text})):
             for what, times in of_note.items():
                 counts[what] += by * times
                 if not counts[what]:
@@ -637,10 +637,17 @@ def _add(keys: dict[str, _Key], said: Iterable[tuple[str, list[tuple[str, str]]]
             del keys[name]
 
 
+def _most(kinds: Counter[str]) -> str:
+    """The kind over half of a key's values are, of those that are more than a text; "" for none."""
+    return next((kind for kind in ("date", "number", "link") if kinds[kind] * 2 > kinds.total()), "")
+
+
 def _hint(keys: Mapping[str, _Key]) -> list[str]:
     named = []
     for name, key in sorted(keys.items(), key=lambda item: (-item[1].notes, item[0])):
         kind = _kind(key.kinds)
+        if kind == "mixed" and not _most(key.kinds):
+            kind = "text"
         if key.notes < _HINT_NOTES or (kind == "text" and not 0 < len(key.values) <= _HINT_VALUES):
             continue
         said = {"text": f"text, {len(key.values)} value{'s' * (len(key.values) > 1)}",
@@ -658,8 +665,8 @@ def _calls(named: list[tuple[str, _Key, str]], left_out: int) -> str:
     """How to ask, by a key of these that is a date or a number when there is one."""
     ask, order = '"key: value"', ""
     for name, key, _ in named:
-        by_date, by_number = (key.kinds[kind] * 2 > key.kinds.total() for kind in ("date", "number"))
-        if (by_date or by_number) and len(name) <= _LONG and _WRITABLE.fullmatch(name):
+        by_date = _most(key.kinds) == "date"
+        if (by_date or _most(key.kinds) == "number") and len(name) <= _LONG and _WRITABLE.fullmatch(name):
             ask += f', "{name} >= {"2026-12-23" if by_date else 10}"'
             order = f'; in order: silica_files(prop=[...], order="{name}")'
             break
