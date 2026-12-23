@@ -135,8 +135,12 @@ not counted as failed.
 
 An index made before this rule left out every PDF with a note beside it. The
 first search after the upgrade puts them back, however many they are, and can
-take that long: 14 to 18 s for 424 PDFs, once. Cut short, it loses the last
-seconds of its work, and the next search goes on from there.
+take that long: about 15 to 30 s for 424 PDFs, once. Cut short, it loses the
+last seconds of its work, and the next search goes on from there. PDFs put back
+by a search on a server already up have words and no vectors until the next
+start, or until a search that finds a changed note, which makes them all and
+waits. Until then `dense` says `ready`; its `docs`, the documents with vectors,
+below `index.docs` in a search of the whole root is the sign.
 
 Known limits: a conversion that reads far from the text layer, by OCR for one,
 is indexed twice; a note under the PDF's name that holds another document on
