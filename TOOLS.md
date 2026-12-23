@@ -97,8 +97,9 @@ lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
 prop_unreadable?, prop_uncomparable?, prop_hints?}`: the criteria as given, how many notes under `folder` pass
 them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping, nests over
 200 levels, writes out over a million characters by its aliases, or cannot be
-opened, absent when none has. Key and value are compared without case, quotes
-around the value are dropped, a list passes by any element, an empty value is
+opened, absent when none has. Key and value are compared without case, a pair of
+quotes around the value is dropped and one with no partner is read both ways, as
+part of the value and as nothing (`status: open"` finds `open"` and `open`), a list passes by any element, an empty value is
 no value. Every number of the listing is then of the notes that pass: no row
 for a PDF, a source file or a folder not entered. A value that is a link is
 found by its name and by its path: `"[[People/Mario Rossi|Mario]]"` passes

@@ -237,6 +237,34 @@ def test_of_two_spellings_of_a_key_the_first_is_compared(tmp_path):
     assert found(tmp_path, "due > 2026-06-01") == found(tmp_path, "n > 5") == found(tmp_path, "when > 2025-01-01") == []
 
 
+def test_the_quotes_around_a_value_are_dropped_in_pairs_and_a_stray_one_is_read_both_ways(tmp_path):
+    copied = "near_title candidate='NLP - Zipf's law' path='People/NLP - Zipf's law.md'"
+    note(tmp_path / "copied.md", f'review: "{copied}"')
+    note(tmp_path / "open.md", "review: open\ntags: [law/tort]\nwho: '[[A/Mario]]'")
+    note(tmp_path / "inch.md", "review: 'open\"'")
+    for asked in (copied, f'"{copied}"', f"'{copied}'"):
+        assert found(tmp_path, f"review: {asked}") == ["copied.md"], asked
+    for asked in ("open", "'open'", '"open"', " ' open ' ", "'open", '"open', "open'", "\"'open'\"", "'open\""):
+        assert "open.md" in found(tmp_path, f"review: {asked}"), asked
+    assert found(tmp_path, 'review: open"') == found(tmp_path, "review: 'open\"'") == ["inch.md", "open.md"]
+    assert found(tmp_path, "review: open") == found(tmp_path, "review: 'open'") == ["open.md"]
+    assert found(tmp_path, 'tags: "#law', 'who: [[A/Mario]]"') == ["open.md"]
+    for only_quotes in ('"', "''", "'\"", "' '", "\"''\""):
+        with pytest.raises(ValueError, match="key: value"):
+            parse_criterion(f"review: {only_quotes}")
+    told = matching(read_notes(walk_of(tmp_path)), parse_criteria(['review: "> soon']))
+    assert told.hints and "read as a value" in told.hints[0]
+
+
+def test_the_quotes_around_a_bound_are_dropped_however_they_are(tmp_path):
+    dues(tmp_path, early="2026-01-01", late="2026-12-24")
+    for bound in ("2026-12-23", "'2026-12-23'", '"2026-12-23"', "'2026-12-23", '2026-12-23"', "\"'2026-12-23'\""):
+        assert found(tmp_path, f"due >= {bound}") == ["late.md"], bound
+    for bound in ("''", '"'):
+        with pytest.raises(ValueError):
+            parse_criteria([f"due >= {bound}"])
+
+
 def test_a_number_is_compared_as_one(tmp_path):
     values = dict(nine="9", ten="10", text='"10.5"', small="-1e3", yes="true", nan=".nan", inf=".inf", word="ten",
                   huge='"1e999"', digits='"' + "9" * 5000 + '"', nan_text='"nan"', other='"１１"', some="[1, 12, x]",

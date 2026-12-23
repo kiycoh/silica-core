@@ -153,12 +153,20 @@ def _compares(values: tuple[Any, ...], asked: Comparison) -> bool:
     return any(holds_for(value, bound) for value in values)
 
 
+def _bare(value: str) -> str:
+    """`value` without any quote at either end, paired or not."""
+    return value.strip().strip("\"'").strip()
+
+
 def parse_criterion(text: str) -> tuple[str, str]:
-    """`key: value` as both halves casefolded, the quotes around the value
-    dropped. Raises ValueError naming the text when a half is missing."""
+    """`key: value` as both halves casefolded, a pair of quotes around the value
+    dropped: one with no partner may be the value's own, and `_accepted` reads it
+    both ways. Raises ValueError naming the text when a half is missing."""
     key, _, value = text.partition(":")
-    key, value = key.strip(), value.strip().strip("\"'").strip()
-    if not (key and value):
+    key, value = key.strip(), value.strip()
+    if value[:1] in ("'", '"') and value[-1] == value[0]:
+        value = value[1:-1].strip()
+    if not (key and _bare(value)):
         raise ValueError('a property is asked for as "key: value", or compared with a date or a number '
                          f'as "due >= 2026-12-23", not {text!r}')
     return key.casefold(), value.casefold()
@@ -170,7 +178,7 @@ def _parse_comparison(text: str) -> Comparison | None:
     parts = _COMPARISON.fullmatch(text)
     if not parts or not (key := parts[1].strip()):
         return None
-    value = parts[3].strip().strip("\"'").strip()
+    value = _bare(parts[3])
     date = _as_date(value)
     bound = _as_number(value) if date is None else date
     return None if bound is None else Comparison(key.casefold(), parts[2], bound, date is not None and len(value) == 10)
@@ -219,10 +227,11 @@ def _texts(key: str, value: Any) -> frozenset[str]:
 
 
 def _accepted(key: str, value: str) -> frozenset[str]:
-    """The texts that answer a criterion's value: itself and, for a link, its
-    path, for a tag, itself without the `#`. Never a link's name or a tag's
+    """The texts that answer a criterion's value: itself, with the quotes left at
+    its ends and without, and, for a link, its path, for a tag, itself without the `#`. Never a link's name or a tag's
     ancestors: `[[A/Mario]]` would find `[[B/Mario]]`, `a/b` would find `a/c`."""
-    return frozenset({value, _link_path(value) or (value.removeprefix("#") if key in _TAG_KEYS else value)})
+    texts = {value, _bare(value)}
+    return frozenset(texts | {_link_path(text) or (text.removeprefix("#") if key in _TAG_KEYS else text) for text in texts})
 
 
 def holds(props: Mapping[Any, Any], key: str, value: str) -> bool | None:
@@ -376,7 +385,7 @@ def _misread(asked: tuple[str, str] | Comparison, key_is_unknown: bool, holds_th
     needs = "a comparison is `key >= YYYY-MM-DD`, or a number in place of the date"
     if key_is_unknown and ("<" in key or ">" in key):
         return f"`{key}` was read as a key: {needs}"
-    return f"`{value}` was read as a value: {needs}" if value[0] in "<>" else ""
+    return f"`{value}` was read as a value: {needs}" if _bare(value)[0] in "<>" else ""
 
 
 def parse_order(text: str) -> tuple[str, bool]:
