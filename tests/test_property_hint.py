@@ -345,6 +345,81 @@ def test_a_note_that_fails_the_keys_does_not_fail_the_call(vault, monkeypatch):
         assert core._TALLY is None  # half brought up to date: gathered anew
 
 
+def gathering() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == "silica-properties"]
+
+
+def test_the_keys_are_gathered_between_calls_and_never_during_one(vault, monkeypatch):
+    engine = vault(many("type: Task", 6))
+    reads, read, second = [], properties._read_block, threading.Event()
+
+    def slowly(full):
+        reads.append(str(full))
+        if len(reads) == 2:
+            second.set()
+        time.sleep(0.02)
+        return read(full)
+    monkeypatch.setattr(properties, "_read_block", slowly)
+    monkeypatch.setattr(core, "_QUIET", 0.01)
+    walks, walk = [], core._inventory
+    monkeypatch.setattr(core, "_inventory", lambda *a, **k: walks.append(1) or walk(*a, **k))
+    with core.answering():  # it does not begin
+        core.gather_properties_apart()
+        time.sleep(0.1)
+        assert reads == walks == [] and "properties" not in core.silica_search("invoice")["scope"]
+    assert second.wait(10)
+    with core.answering():  # nor go on, past the note in hand, while any call is in flight
+        with core.answering():
+            assert "properties" not in core.silica_search("invoice")["scope"]
+        time.sleep(0.05)
+        held = len(reads)
+        time.sleep(0.1)
+        assert len(reads) == held <= 3 and gathering()
+        # what a steady stream of calls changes meanwhile, one note already read and one not
+        for rel in ("n0.md", "n5.md"):
+            write(engine.root, rel, "type: Done", "An invoice.")
+            os.utime(engine.root / rel, (1e9, 1e9))
+        assert "properties" not in core.silica_search("invoice")["scope"]
+    for thread in gathering():
+        thread.join(10)
+    assert core.silica_search("invoice")["scope"]["properties"][0] == "type (text, 2 values): 6 notes"
+    assert core.silica_files()["properties"] == engine.vocabulary()
+
+
+def test_the_keys_wait_for_a_moment_without_calls(vault, monkeypatch):
+    """A reply is still to be written when its call ends, and the next may be on its way; so at a server's start."""
+    vault(many("type: Task", 4))
+    reads, read = [], properties._read_block
+    monkeypatch.setattr(properties, "_read_block", lambda full: reads.append(time.monotonic()) or read(full))
+    monkeypatch.setattr(core, "_QUIET", 0.2, raising=False)
+    started = time.monotonic()
+    core.gather_properties_apart()
+    for _ in range(3):
+        time.sleep(0.1)
+        with core.answering():
+            assert reads == []
+    ended = time.monotonic()
+    for thread in gathering():
+        thread.join(10)
+    assert len(reads) == 4 and reads[0] >= ended + 0.19 > started + 0.4
+
+
+def test_a_servers_call_is_one_until_it_is_answered(vault, monkeypatch):
+    """Whether the tool answers or raises."""
+    import anyio
+    import mcp.types as types
+
+    from silica_core.tools import TOOLS
+    from silica_core.ui.mcp import make_server
+    mark_root(vault(many("type: Task")).root)
+    during = []
+    monkeypatch.setattr(TOOLS["silica_search"], "fn", lambda **asked: during.append(core._NO_CALL.is_set()) or 1 / len(asked["query"]))
+    answer = make_server().request_handlers[types.CallToolRequest]
+    for query in ("invoice", ""):
+        anyio.run(answer, types.CallToolRequest(method="tools/call", params={"name": "silica_search", "arguments": {"query": query}}))
+        assert during.pop() is False and core._NO_CALL.is_set()
+
+
 def test_a_server_answers_whatever_a_frontmatter_holds(vault):
     """Through its own pipe: a reply it cannot write closes the connection, and every later call fails."""
     engine = vault(many(r'"kind \ud83d\ude00": "\ud83d\ude00 party"' "\n" r'due: ["\ud83d", 2026-01-02]', 3)
@@ -373,7 +448,7 @@ def test_a_server_answers_whatever_a_frontmatter_holds(vault):
         send(method="notifications/initialized")
         until = time.monotonic() + 20
         while "properties" not in call(*asks[0])["scope"] and time.monotonic() < until:
-            time.sleep(0.1)
+            time.sleep(0.4)  # the keys are gathered while no call is made
         replies = [call(*ask) for ask in asks]
     finally:
         stuck.cancel()

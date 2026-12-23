@@ -333,10 +333,13 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
   At most 6 keys and 600 characters as JSON; the last line names the calls, by a
   key that is mostly dates or numbers when one is named, and says which listing
   has more keys, of the folder when one is asked. An MCP server gathers them in
-  the background as it starts, after the vectors it has are loaded, and no search
-  waits: one that meets the gathering is slower, by about 0.2 s on 5,451 notes, once in a process. A search then reads the
-  notes whose time moved since, up to the 50 it refreshes of the index. An edit
-  that leaves a note's time as it was is not seen, as the index does not see it.
+  the background as it starts, after the vectors it has are loaded, and only
+  between calls: it stands still while one is being answered and until 0.25 s
+  have passed without one. On 5,451 notes the hint is there at the third or
+  fourth call when they come a second apart, and not while they come with no
+  pause. A search then reads the notes whose time moved since, up to the 50 it
+  refreshes of the index. An edit that leaves a note's time as it was is not
+  seen, as the index does not see it.
 
   Its absence does not say that the notes have no properties. It is absent while
   the server gathers them, at its start and again after more than 50 notes

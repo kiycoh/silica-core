@@ -1544,10 +1544,41 @@ _now = time.monotonic
 _GATHERING, _TALLYING = threading.Lock(), threading.Lock()  # one gathers at a time; one brings it up to date
 
 
+_IN_FLIGHT, _COUNTING, _NO_CALL = 0, threading.Lock(), threading.Event()  # a server's calls, and the event while there are none
+_NO_CALL.set()
+_LAST_CALL = 0.0  # when the last one was answered, or the gathering asked for
+_QUIET = 0.25  # seconds without a call before the gathering goes on: the reply is still to be written, and the next call may follow
+
+
+@contextlib.contextmanager
+def answering() -> Iterator[None]:
+    """Around a server's call: the gathering stands still until none is being answered."""
+    global _IN_FLIGHT, _LAST_CALL
+    with _COUNTING:
+        _IN_FLIGHT += 1
+        _NO_CALL.clear()
+    try:
+        yield
+    finally:
+        with _COUNTING:
+            _IN_FLIGHT -= 1
+            _LAST_CALL = time.monotonic()
+            if not _IN_FLIGHT:
+                _NO_CALL.set()
+
+
+def _give_way() -> None:
+    _NO_CALL.wait()
+    while (rest := _LAST_CALL + _QUIET - time.monotonic()) > 0:
+        time.sleep(rest)
+        _NO_CALL.wait()
+
+
 def gather_properties() -> None:
     """Reads the notes' properties for the hint a search carries and for a
     listing, unless they are: over a second on 5,451 notes nobody read yet
-    (2026-12-23). The server's start does it and neither waits for it."""
+    (2026-12-23). The server's start does it and neither waits for it: it stops
+    before each note while a call is being answered (`answering`)."""
     global _TALLY, _FAILED_AT
     with _GATHERING:
         root = _root()
@@ -1556,9 +1587,16 @@ def gather_properties() -> None:
         walked: list[properties.Walked] = []
         unlisted: dict[str, str] = {}
         try:
+            _give_way()
             live, _unextracted = _inventory(walked=walked, unlisted=unlisted)
+            places = {at[0]: at for at in walked}
+
+            def where(rel: str) -> properties.Walked | None:
+                _give_way()
+                return places.get(rel)
+
             tally = properties.Tally()
-            tally.update(_without_refused(live, unlisted), {at[0]: at for at in walked}.get)
+            tally.update(_without_refused(live, unlisted), where)
         except Exception:
             _FAILED_AT = _now()
             raise
@@ -1566,6 +1604,8 @@ def gather_properties() -> None:
 
 
 def gather_properties_apart() -> None:
+    global _LAST_CALL
+    _LAST_CALL = time.monotonic()
     threading.Thread(target=gather_properties, name="silica-properties", daemon=True).start()
 
 

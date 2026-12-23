@@ -146,6 +146,7 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
     import mcp.types as types
     from mcp.server.lowlevel import Server
 
+    from silica_core import core
     from silica_core.config import CONFIG
 
     tools = exposed_tools(extended)
@@ -173,7 +174,8 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
             raise ValueError(f"Unknown tool: {name}")
         if (refused := gate()) is not None:
             return [types.TextContent(type="text", text=refused)]
-        out = await anyio.to_thread.run_sync(lambda: t.run(**(arguments or {})))
+        with core.answering():
+            out = await anyio.to_thread.run_sync(lambda: t.run(**(arguments or {})))
         return [types.TextContent(type="text", text=out)]
 
     return server
