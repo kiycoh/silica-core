@@ -329,15 +329,19 @@ def parse_order(text: str) -> tuple[str, bool]:
     return key, asked.startswith("-")
 
 
+def _placing(dates: Mapping[str, tuple[Any, ...]], numbers: Mapping[str, tuple[Any, ...]]) -> Mapping[str, tuple[Any, ...]]:
+    """The values that order a key's notes, both by path: dates or numbers, whichever more notes give."""
+    return dates if len(dates) >= len(numbers) else numbers
+
+
 def in_order(notes: Mapping[str, _Note], key: str, descending: bool = False) -> dict[str, Any]:
     """Each note's path and what places it, in the order of `key`'s values; then
     the notes with none to compare, by path, and None. The values are dates or
     numbers, whichever more notes give: neither orders against the other."""
     dates = {rel: note.dates[key] for rel, note in notes.items() if key in note.dates}
     numbers = {rel: note.numbers[key] for rel, note in notes.items() if key in note.numbers}
-    values: Mapping[str, tuple[Any, ...]] = dates if len(dates) >= len(numbers) else numbers
     end = max if descending else min
-    placed = {rel: end(of_note) for rel, of_note in values.items()}
+    placed = {rel: end(of_note) for rel, of_note in _placing(dates, numbers).items()}
     by_value = sorted(sorted(placed), key=placed.__getitem__, reverse=descending)  # stable: ties stay by path
     return {rel: placed[rel] for rel in by_value} | dict.fromkeys(sorted(notes.keys() - placed.keys()))
 
@@ -369,7 +373,8 @@ class _Key:
         self.kinds: Counter[str] = Counter()  # of values, a list being each of its elements
         self.values: Counter[str] = Counter()  # casefolded, as a criterion compares them -> notes
         self.spelled: Counter[str] = Counter()  # as written -> notes
-        self.readings: list[tuple[Any, str]] = []  # the dates or the numbers, with the note's path
+        self.dates: dict[str, tuple[Any, ...]] = {}  # by the note's path
+        self.numbers: dict[str, tuple[Any, ...]] = {}
         self.links: set[str] = set()  # the names its links have, casefolded
 
     def spelling(self) -> dict[str, str]:
@@ -423,7 +428,10 @@ def _gathered(notes: Mapping[str, _Note]) -> tuple[dict[str, _Key], dict[str, se
                     key.links.add(text.casefold())
             key.values.update(shown.keys())
             key.spelled.update(shown.values())
-            key.readings += [(reading, rel) for reading in note.dates.get(name, ()) + note.numbers.get(name, ())]
+            if name in note.dates:
+                key.dates[rel] = note.dates[name]
+            if name in note.numbers:
+                key.numbers[rel] = note.numbers[name]
             if name == "type":
                 path = rel[:-3].casefold()
                 for target in {path, path.rpartition("/")[2]}:
@@ -442,9 +450,9 @@ def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -
         entry["kinds"] = kinds
     if to:
         entry["to"] = dict(_commonest(to))
+    if readings := [(reading, rel) for rel, given in _placing(key.dates, key.numbers).items() for reading in given]:
+        entry["min"], entry["max"] = (written(notes[rel], name, reading) for reading, rel in (min(readings), max(readings)))
     if kind in ("date", "number"):
-        for end, (reading, rel) in (("min", min(key.readings)), ("max", max(key.readings))):
-            entry[end] = written(notes[rel], name, reading)
         return entry
     if len(key.values) > _VALUES:
         return {**entry, "distinct": len(key.values)}

@@ -161,7 +161,7 @@ or `since` leave in the rows.
 {"notes": 2170, "with_properties": 1432, "unreadable": 2, "keys": [
   {"key": "type", "kind": "text", "notes": 412, "values": [["Person", 31], ["Company", 12]], "more": 0},
   {"key": "title", "kind": "text", "notes": 400, "distinct": 398},
-  {"key": "due", "kind": "mixed", "notes": 58, "kinds": {"date": 57, "text": 1}, "distinct": 44},
+  {"key": "due", "kind": "mixed", "notes": 58, "kinds": {"date": 57, "text": 1}, "min": "2026-01-10", "max": "2027-03-01", "distinct": 44},
   {"key": "start", "kind": "date", "notes": 50, "min": "2026-01-10", "max": "2027-03-01"},
   {"key": "people", "kind": "link", "notes": 40, "to": {"Person": 13, "": 1}, "values": [["Mario Rossi", 9]], "more": 13}],
  "more_keys": 6}
@@ -177,7 +177,8 @@ or `since` leave in the rows.
   one value, and so are a tag with its `#` and without. A link is given by its
   name, or by its whole path when it was written without quotes and has a
   folder. `prop` with the text as shown finds at least the notes counted: more
-  for a tag that others sit under. Dates and numbers give `min` and `max`.
+  for a tag that others sit under. Dates and numbers give `min` and `max`, and
+  so does a mixed key: of its dates or its numbers, whichever `order` goes by.
 - `to`, for a key whose values are links in the most part and with no `folder`,
   counts the links' names by the `type` of the notes so named, `""` for no note
   or no type. A name of several notes counts under each of their types.

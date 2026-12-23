@@ -40,7 +40,7 @@ def test_a_key_of_several_kinds_is_mixed_and_gives_the_count_of_each(vault):
     told = vault({"a.md": "due: 2026-01-01\nmeta: {a: 1}\nm: {b: 2}", "b.md": "due: [2026-01-02, TBD, 7]\nmeta: word\ndone: true",
                   "c.md": "due: {on: 2026-01-01}\ndone: [false, '']"}).vocabulary()
     assert key(told, "due") == {"key": "due", "kind": "mixed", "kinds": {"date": 2, "mapping": 1, "number": 1, "text": 1}, "notes": 3,
-                                "values": [["2026-01-01", 1], ["2026-01-02", 1], ["7", 1], ["TBD", 1]], "more": 0}
+                                "min": "2026-01-01", "max": "2026-01-02", "values": [["2026-01-01", 1], ["2026-01-02", 1], ["7", 1], ["TBD", 1]], "more": 0}
     assert key(told, "meta") == {"key": "meta", "kind": "text", "kinds": {"mapping": 1, "text": 1}, "notes": 2,
                                  "values": [["word", 1]], "more": 0}  # a mapping is counted and is no value
     assert key(told, "m") == {"key": "m", "kind": "text", "kinds": {"mapping": 1}, "notes": 1, "values": [], "more": 0}
@@ -203,3 +203,17 @@ def test_a_note_written_now_whose_list_holds_itself_is_told_twice(vault):
 def test_a_tag_is_one_value_with_its_sign_and_without(vault):
     told = vault({"a.md": 'tags: ["#law", "#a/b"]', "b.md": "tags: law", "c.md": 'colour: "#law"'}).vocabulary()
     assert key(told, "tags")["values"] == [["law", 2], ["a/b", 1]] and key(told, "colour")["values"] == [["#law", 1]]
+
+
+def test_a_mixed_key_has_the_range_its_order_would_use(vault):
+    engine = vault({"a.md": "when: 2026-03-01\nsize: [1, 2, 3, 4]\neven: 2026-01-01\nlinks: '[[a]]'", "b.md": "when: 2025-01-01\nsize: 2026-01-01\neven: 5",
+                    "c.md": "when: 24/10/2025 14:12\nsize: 2026-02-01\nlinks: soon", "d.md": "when: 7"})
+    told = engine.vocabulary()
+    assert key(told, "when") == {"key": "when", "kind": "mixed", "notes": 4, "kinds": {"date": 2, "number": 1, "text": 1},
+                                 "min": "2025-01-01", "max": "2026-03-01",
+                                 "values": [["2025-01-01", 1], ["2026-03-01", 1], ["24/10/2025 14:12", 1], ["7", 1]], "more": 0}
+    # more numbers, in fewer notes; and as many notes of each
+    assert (key(told, "size")["min"], key(told, "size")["max"]) == ("2026-01-01", "2026-02-01")
+    assert key(told, "even")["min"] == key(told, "even")["max"] == "2026-01-01" and "min" not in key(told, "links")
+    for name in ("when", "size", "even"):
+        assert key(told, name)["min"] == engine.files(order=name)["files"][0]["value"]
