@@ -42,14 +42,51 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ].+)?")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(\.[0-9]*)?|(\.[0-9]+))([eE][+-]?[0-9]+)?")  # `float` alone takes 1_000, nan and １
 
 
-class _Note(NamedTuple):
-    mtime_ns: int
-    size: int
-    props: dict[Any, Any] | None  # None: the block is there and is not a mapping
-    texts: dict[str, frozenset[str]]  # what `holds` compares, ready: a filter asks every note at every search
-    dates: dict[str, tuple[datetime.datetime, ...]]  # the same for a comparison; only the keys that hold one
-    numbers: dict[str, tuple[int | float, ...]]
+_Readings = tuple[tuple[datetime.datetime, ...], tuple[int | float, ...]]
 
+
+class _Note:
+    """A note as it was read. What a filter compares of a key is made when it
+    is first asked and kept: every note is asked at every search, and of one key or two."""
+    __slots__ = ("mtime_ns", "size", "props", "_given", "_texts", "_readings")
+
+    def __init__(self, mtime_ns: int, size: int, props: dict[Any, Any] | None) -> None:
+        self.mtime_ns, self.size = mtime_ns, size
+        self.props = props  # None: the block is there and is not a mapping
+        self._given: dict[Any, Any] = props or {}  # by casefolded key, most often the same
+        if any(type(k) is not str or k != k.casefold() for k in self._given):
+            self._given = {}
+            for k, v in (props or {}).items():
+                self._given.setdefault(str(k).casefold(), v)  # `Due` beside `due`: the first is the note's
+        self._texts: dict[str, frozenset[str]] | None = None
+        self._readings: dict[str, _Readings] | None = None
+
+    def texts(self, key: str) -> frozenset[str]:
+        """What `holds` compares; none for a key the note has not, or has empty."""
+        if key not in self._given:
+            return _NOTHING
+        if self._texts is None:
+            self._texts = {}
+        if (kept := self._texts.get(key)) is None:
+            kept = self._texts[key] = _texts(key, self._given[key])
+        return kept
+
+    def readings(self, key: str) -> _Readings:
+        """The dates and the numbers among a key's values, for a comparison and an order."""
+        if key not in self._given:
+            return _NO_READINGS
+        if self._readings is None:
+            self._readings = {}
+        if (kept := self._readings.get(key)) is None:
+            given = self._given[key]
+            elements = given if isinstance(given, list) else [given]
+            kept = self._readings[key] = (tuple(when for element in elements if (when := _as_date(element)) is not None),
+                                          tuple(n for element in elements if (n := _as_number(element)) is not None))
+        return kept
+
+
+_NOTHING: frozenset[str] = frozenset()
+_NO_READINGS: _Readings = ((), ())
 
 # By absolute path. shortcut: nothing leaves it, 2.3 KB a note with four properties
 # (2026-12-13); reopen at a process that serves 100k notes over its life, 230 MB.
@@ -100,7 +137,7 @@ def _as_number(value: Any) -> int | float | None:
 
 def _comparable(note: _Note, asked: Comparison) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """The property's values that are of the bound's kind, and those of the other."""
-    dates, numbers = note.dates.get(asked.key, ()), note.numbers.get(asked.key, ())
+    dates, numbers = note.readings(asked.key)
     return (dates, numbers) if isinstance(asked.bound, datetime.datetime) else (numbers, dates)
 
 
@@ -213,22 +250,9 @@ def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
             except OSError:
                 # Closed to us, or gone since the walk: said to be unreadable, where `{}` would pass it for a note
                 # with no property. Not kept, because a permission that comes back moves neither time nor size.
-                yield rel, _Note(0, 0, None, {}, {}, {})
+                yield rel, _Note(0, 0, None)
                 continue
-            texts: dict[str, frozenset[str]] = {}
-            dates: dict[str, tuple[datetime.datetime, ...]] = {}
-            numbers: dict[str, tuple[int | float, ...]] = {}
-            for k, v in (props or {}).items():
-                name = str(k).casefold()
-                if name in texts:  # `Due` beside `due`: the first is the note's
-                    continue
-                texts[name] = _texts(name, v)
-                elements = v if isinstance(v, list) else [v]
-                if days := tuple(when for element in elements if (when := _as_date(element)) is not None):
-                    dates[name] = days
-                if amounts := tuple(n for element in elements if (n := _as_number(element)) is not None):
-                    numbers[name] = amounts
-            kept = _Note(st.st_mtime_ns, st.st_size, props, texts, dates, numbers)
+            kept = _Note(st.st_mtime_ns, st.st_size, props)
             if abs(time.time_ns() - st.st_mtime_ns) > _SETTLED_NS:
                 _MEMO[key] = kept
         yield rel, kept
@@ -276,16 +300,16 @@ def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison]
             own, other = _comparable(note, c)
             passes = _compares(own, c)
             compares = compares and passes
-            lacking = lacking or (not own and bool(note.texts.get(c.key)))
+            lacking = lacking or (not own and bool(note.texts(c.key)))
             passed_by[at] += passes
             own_kind[at] += bool(own)
             other_kind[at] += bool(other)
         uncomparable += lacking
         for at, equality in with_operator:
-            passed_by[at] += not _accepted(*equality).isdisjoint(note.texts.get(equality[0], ()))
+            passed_by[at] += not _accepted(*equality).isdisjoint(note.texts(equality[0]))
         if unknown:
-            unknown -= {key for key in unknown if note.texts.get(key)}
-        if compares and all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
+            unknown -= {key for key in unknown if note.texts(key)}
+        if compares and all(not values.isdisjoint(note.texts(key)) for key, values in accepted):
             passing[rel] = note
     hints = [_misread(c, c[0] in unknown, other_kind[at] > own_kind[at]) for at, c in enumerate(asked) if not passed_by[at]]
     return Matched(frozenset(passing), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable,
@@ -321,8 +345,8 @@ def in_order(notes: Mapping[str, _Note], key: str, descending: bool = False) -> 
     """Each note's path and what places it, in the order of `key`'s values; then
     the notes with none to compare, by path, and None. The values are dates or
     numbers, whichever more notes give: neither orders against the other."""
-    dates = {rel: note.dates[key] for rel, note in notes.items() if key in note.dates}
-    numbers = {rel: note.numbers[key] for rel, note in notes.items() if key in note.numbers}
+    dates = {rel: days for rel, note in notes.items() if (days := note.readings(key)[0])}
+    numbers = {rel: amounts for rel, note in notes.items() if (amounts := note.readings(key)[1])}
     values: Mapping[str, tuple[Any, ...]] = dates if len(dates) >= len(numbers) else numbers
     end = max if descending else min
     placed = {rel: end(of_note) for rel, of_note in values.items()}

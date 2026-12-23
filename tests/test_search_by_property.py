@@ -407,3 +407,31 @@ def test_only_the_rows_of_the_page_are_written_out(engine, dated, monkeypatch):
     monkeypatch.setattr(properties, "written", lambda *a: written.append(a) or write_out(*a))
     page = engine.files(folder="dated", order="due", limit=3, cursor="1")
     assert len(page["files"]) == len(written) == 3 and all(row["value"].startswith("2026-01") for row in page["files"])
+
+
+def test_a_notes_values_are_widened_for_the_key_that_is_asked_and_once(root, monkeypatch):
+    """Widening every value of every note took 78 ms of the first read of 5,451 notes, for a filter that asks one key."""
+    write(root, "Twice.md", "Kind: One\nkind: Two\nstatus: x", "An invoice.")
+    engine, widened, widen = Engine(root), [], properties._texts
+    monkeypatch.setattr(properties, "_texts", lambda key, value: widened.append(key) or widen(key, value))
+    engine.properties()
+    assert widened == []
+    assert [row["path"] for row in engine.files(prop=["KIND: one"])["files"]] == ["Twice.md"] and set(widened) == {"kind"}
+    once = len(widened)
+    assert engine.files(prop=["kind: two"])["files"] == [] and engine.files(prop=["none: x"])["files"] == []
+    assert len(widened) == once  # kept with the note, and a key no note has widens nothing
+
+
+def test_a_notes_dates_and_numbers_are_read_for_the_key_that_is_compared_and_once(root, monkeypatch):
+    engine, read, as_date = Engine(root), [], properties._as_date
+    monkeypatch.setattr(properties, "_as_date", lambda value: read.append(value) or as_date(value))
+    engine.properties()
+    engine.files(prop=["kind: contract"])
+    assert read == []
+    write(root, "Dated.md", "due: [2026-05-01, soon]\nother: 2026-06-01", "An invoice.")
+    assert [row["path"] for row in engine.files(prop=["due >= 2026-01-01"])["files"]][-1:] == ["Dated.md"]
+    values = [str(value) for value in read]
+    assert "2026-05-01" in values and "soon" in values and "2026-06-01" not in values
+    read.clear()
+    engine.files(prop=["due <= 2030-01-01"], order="due")
+    assert "soon" not in read  # kept with the note
