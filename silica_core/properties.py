@@ -11,8 +11,10 @@ nowhere, so a search that asks for no property pays nothing for this.
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Iterable, Mapping
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -22,6 +24,12 @@ from silica_core.kernel.write.frontmatter import split
 Walked = tuple[str, "str | Path", os.stat_result]
 
 _HEAD = 65536
+
+# `[[target]]`, a heading or a label after the target, and nothing around it: a
+# text that has a link in it is a text.
+_LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]")
+# The keys whose values are a hierarchy: a `/` under any other is a path's, or an address's.
+_TAG_KEYS = frozenset({"tags", "tag"})
 
 
 class _Note(NamedTuple):
@@ -55,18 +63,50 @@ def parse_criteria(prop: list[str] | None) -> list[tuple[str, str]]:
     return [parse_criterion(text) for text in prop or []]
 
 
-def _texts(value: Any) -> frozenset[str]:
+def _link_path(text: str) -> str:
+    """The target of a value that is a link, with its folder; "" for any other text."""
+    link = _LINK.fullmatch(text)
+    return link[1].strip() if link else ""
+
+
+def _as_link(element: list[Any]) -> str:
+    """`[[x]]` for a link written without quotes, which YAML reads as `x` in a
+    list, and in two as an item of a block; "" for a list of anything else."""
+    inner: Any = element
+    for _ in range(2):  # and no deeper: an alias makes a list that holds itself
+        if isinstance(inner, list) and len(inner) == 1:
+            inner = inner[0]
+    return "" if inner is None or isinstance(inner, (list, dict)) else f"[[{inner}]]".casefold()
+
+
+def _texts(key: str, value: Any) -> frozenset[str]:
     """A property's values as compared, a list being each of its elements;
-    none when it holds none (`mail_from: ""` is a mail with no sender)."""
-    return frozenset(s.casefold() for v in (value if isinstance(value, list) else [value])
-                     if v is not None and (s := str(v).strip()))
+    none when it holds none (`mail_from: ""` is a mail with no sender). A link
+    is also its path and its name, a tag each of its ancestors."""
+    texts: set[str] = set()
+    for element in value if isinstance(value, list) else [value]:
+        text = "" if element is None else str(element).strip().casefold()
+        path = _link_path(_as_link(element) if isinstance(element, list) else text)
+        texts |= {text, path, path.rpartition("/")[2].strip()}
+        if key in _TAG_KEYS and isinstance(element, str) and not path:
+            # shortcut: 16 ancestors, then the tag whole; more at a vault whose tags go deeper. Each is as long
+            # as its depth, so 60 KB of `a/a/a/…` would be 0.9 GB of them.
+            texts.update(accumulate(text.removeprefix("#").split("/", 16), "{}/{}".format))
+    return frozenset(texts - {""})
+
+
+def _accepted(key: str, value: str) -> frozenset[str]:
+    """The texts that answer a criterion's value: itself and, for a link, its
+    path, for a tag, itself without the `#`. Never a link's name or a tag's
+    ancestors: `[[A/Mario]]` would find `[[B/Mario]]`, `a/b` would find `a/c`."""
+    return frozenset({value, _link_path(value) or (value.removeprefix("#") if key in _TAG_KEYS else value)})
 
 
 def holds(props: Mapping[Any, Any], key: str, value: str) -> bool | None:
     """Whether `props` gives `value` to `key`, both as `parse_criterion` returns
     them; None when it carries no such key, or carries it empty."""
-    have = next((_texts(v) for k, v in props.items() if str(k).casefold() == key), None)
-    return value in have if have else None
+    have = next((_texts(key, v) for k, v in props.items() if str(k).casefold() == key), None)
+    return not _accepted(key, value).isdisjoint(have) if have else None
 
 
 def _read_block(full: str | Path) -> dict[Any, Any] | None:
@@ -95,7 +135,8 @@ def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
                 continue
             texts: dict[str, frozenset[str]] = {}
             for k, v in (props or {}).items():
-                texts.setdefault(str(k).casefold(), _texts(v))
+                name = str(k).casefold()
+                texts.setdefault(name, _texts(name, v))
             kept = _Note(st.st_mtime_ns, st.st_size, props, texts)
             if abs(time.time_ns() - st.st_mtime_ns) > _SETTLED_NS:
                 _MEMO[key] = kept
@@ -126,11 +167,12 @@ class Matched(NamedTuple):
 def matching(walked: Iterable[Walked], asked: list[tuple[str, str]]) -> Matched:
     """The notes among `walked` for which every criterion `holds`."""
     unknown = {key for key, _ in asked}
+    accepted = [(key, _accepted(key, value)) for key, value in asked]
     paths, unreadable = [], 0
     for rel, note in _notes(walked):
         unreadable += note.props is None
         if unknown:
             unknown -= {key for key in unknown if note.texts.get(key)}
-        if all(value in note.texts.get(key, ()) for key, value in asked):
+        if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
             paths.append(rel)
     return Matched(frozenset(paths), list(dict.fromkeys(key for key, _ in asked if key in unknown)), unreadable)

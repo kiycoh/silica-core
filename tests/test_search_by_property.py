@@ -99,6 +99,18 @@ def test_the_counts_and_the_map_say_nothing_of_a_note_outside_the_list(engine):
                               "x/d.md": {"status": "closed"}}, "unreadable": [], "notes": 3}
 
 
+def test_a_link_name_or_a_tag_outside_the_list_is_neither_matched_nor_counted(engine, root):
+    write(root, "people/z.md", 'people: "[[People/Mario Rossi|Mario]]"\ntags: cucina/spezie', "An invoice for Mario.")
+    within = ["a.md", "b.md", "x/"]
+    for asked, unknown in (("people: Mario Rossi", ["people"]), ("people: [[People/Mario Rossi]]", ["people"]),
+                           ("tags: cucina", [])):  # a.md, inside, carries `tags`
+        for ask in (lambda **scope: engine.search("invoice", prop=[asked], **scope),
+                    lambda **scope: engine.files(prop=[asked], **scope)):
+            assert paths(ask()) == ["people/z.md"] and ask()["scope"]["prop_docs"] == 1
+            told = ask(within=within)
+            assert paths(told) == [] and told["scope"]["prop_docs"] == 0 and told["scope"]["prop_unknown"] == unknown
+
+
 # --- one ranking rule --------------------------------------------------------
 
 def test_a_filtered_search_ranks_as_a_root_of_only_those_notes(engine):

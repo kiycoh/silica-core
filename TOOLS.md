@@ -99,9 +99,18 @@ them (before `status` and `since`), the keys that no note there carries, and how
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
 no value. Every number of the listing is then of the notes that pass: no row
-for a PDF, a source file or a folder not entered. An unquoted `[[link]]` is a
-list inside a list to YAML and matches nothing. `[]` is no filter. A criterion
-without both halves is `bad_argument`. The frontmatter is read from the disk at
+for a PDF, a source file or a folder not entered. A value that is a link, with
+quotes or without, is found by its name and by its path: `"[[People/Mario
+Rossi|Mario]]"` passes `people: Mario Rossi`, `people: [[Mario Rossi]]` and
+`people: [[People/Mario Rossi]]`, not `people: [[Clients/Mario Rossi]]`; a path
+asked for does not pass a note that wrote `[[Mario Rossi]]` alone. A name is
+compared as text and looked up nowhere, so two notes of one name in two
+folders both answer to it. A link inside a longer text is that text; one with a
+comma and no quotes is two values to YAML and is found by neither. Under `tags`
+and `tag` a value is found by any of its first 16 ancestors too, and a `#`
+before it is dropped: `tags: cucina` passes `cucina/spezie`, `tags:
+cucina/spezie` does not pass `cucina` or `cucina/dolci`. `[]` is no filter. A
+criterion without both halves is `bad_argument`. The frontmatter is read from the disk at
 each call, again only for a note whose time or size moved, and is kept in the
 process, not in the index.
 
@@ -217,7 +226,8 @@ prop_unknown?, prop_unreadable?}, index}`.
   corpus.
 
 - `prop` searches only the notes that carry every `key: value` it lists, by
-  the rule `silica_files` has, and `scope` gains the same four fields. The
+  the rule `silica_files` has, a link by its name and a tag by its ancestors
+  included, and `scope` gains the same four fields. The
   statistics are those of a root holding only these notes, as under an
   allow-list, so `docs`, `terms_absent` and the scores speak of them alone. A
   converted note still names its original and says `source_state`, though a PDF

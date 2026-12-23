@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from silica_core import properties
-from silica_core.properties import holds, parse_criterion, read_map
+from silica_core.properties import holds, matching, parse_criteria, parse_criterion, read_map
 
 
 def walk_of(root: Path):
@@ -20,6 +20,10 @@ def note(path: Path, block: str, *, at: int = 1_700_000_000) -> Path:
     path.write_text(f"---\n{block}\n---\n# {path.stem}\n", encoding="utf-8")
     os.utime(path, (at, at))
     return path
+
+
+def found(root: Path, *asked: str) -> list[str]:
+    return sorted(matching(walk_of(root), parse_criteria(list(asked))).paths)
 
 
 def test_criterion_splits_at_the_first_colon_and_drops_quotes():
@@ -94,3 +98,76 @@ def test_a_note_that_cannot_be_opened_is_named(tmp_path):
     walked = walk_of(note(tmp_path / "a.md", "status: open").parent)
     (tmp_path / "a.md").unlink()
     assert read_map(walked) == {"props": {}, "unreadable": ["a.md"], "notes": 1}
+
+
+def test_a_link_is_found_by_its_name_and_by_its_path(tmp_path):
+    note(tmp_path / "bare.md", 'people: "[[Mario Rossi]]"')
+    note(tmp_path / "path.md", 'people: ["[[People/Mario Rossi#Work|Mario]]", Anna]')
+    note(tmp_path / "said.md", 'people: "met [[Mario Rossi]] today"')  # a text with a link in it is a text
+    note(tmp_path / "none.md", 'people: "[[#Work]]"')
+    assert found(tmp_path, "people: Mario Rossi") == ["bare.md", "path.md"]
+    assert found(tmp_path, "people: People/Mario Rossi") == ["path.md"]
+    assert found(tmp_path, "people: Mario") == []
+    assert holds({"people": "[[People/Mario Rossi|Mario]]"}, "people", "mario rossi") is True
+
+
+def test_a_link_asked_for_as_a_link_is_one_by_its_path_when_it_has_one(tmp_path):
+    note(tmp_path / "a.md", 'people: "[[A/Mario|M]]"')
+    note(tmp_path / "b.md", 'people: "[[B/Mario]]"')
+    note(tmp_path / "text.md", "people: Mario")
+    assert found(tmp_path, "people: [[A/Mario]]") == ["a.md"]
+    assert found(tmp_path, 'people: "[[A/Mario#Work|him]]"') == ["a.md"]
+    assert found(tmp_path, "people: [[Mario]]") == found(tmp_path, "people: Mario") == ["a.md", "b.md", "text.md"]
+    assert holds({"people": "[[A/Mario|M]]"}, "people", "[[a/mario]]") is True
+    assert holds({"people": "[[B/Mario]]"}, "people", "[[a/mario]]") is False
+
+
+def test_a_link_without_quotes_is_a_link(tmp_path):
+    """YAML reads `[[x]]` as a list in a list, and one level deeper in a list of its own."""
+    note(tmp_path / "inline.md", "people: [[People/Mario Rossi|Mario]]")
+    note(tmp_path / "listed.md", "people:\n  - [[Mario Rossi]]\n  - [[Anna]]")
+    note(tmp_path / "day.md", "people: [[2026-12-23]]")
+    note(tmp_path / "table.md", "people: [[mario rossi, 2], [anna, 4]]")  # lists of values, no link
+    assert found(tmp_path, "people: Mario Rossi") == ["inline.md", "listed.md"]
+    assert found(tmp_path, "people: [[People/Mario Rossi]]") == ["inline.md"]
+    assert found(tmp_path, "people: anna") == ["listed.md"]
+    assert found(tmp_path, "people: 2026-12-23") == ["day.md"]
+    assert found(tmp_path, "people: ['Anna']") == []
+    assert found(tmp_path, "people: [['Anna']]") == ["listed.md"]  # the text it was compared as before
+
+
+def test_a_list_that_holds_itself_is_no_link(tmp_path):
+    note(tmp_path / "a.md", "people: &people [*people]")
+    assert found(tmp_path, "people: ...") == []
+
+
+def test_a_tag_is_found_by_any_of_its_ancestors(tmp_path):
+    note(tmp_path / "a.md", "tags: [cucina/spezie/rare, casa]")
+    note(tmp_path / "b.md", "Tag: cucina/dolci")
+    note(tmp_path / "c.md", "tags: cucinare")
+    note(tmp_path / "path.md", "folder: cucina/spezie\nurl: https://a.example/x")
+    assert found(tmp_path, "tags: cucina") == ["a.md"] and found(tmp_path, "tag: cucina") == ["b.md"]
+    assert found(tmp_path, "tags: cucina/spezie") == found(tmp_path, "tags: Cucina/Spezie/Rare") == ["a.md"]
+    assert found(tmp_path, "tags: spezie") == []  # an ancestor, not any part
+    assert found(tmp_path, "tag: cucina/spezie") == []  # not its brother
+    assert found(tmp_path, "folder: cucina") == found(tmp_path, "url: https:") == []  # a path, not a tag
+    assert found(tmp_path, "folder: cucina/spezie") == ["path.md"]
+    assert holds({"tags": ["cucina/spezie"]}, "tags", "cucina") is True
+
+
+def test_a_tag_is_the_same_with_its_sign_and_without(tmp_path):
+    note(tmp_path / "a.md", 'tags: ["#cucina/spezie"]')
+    note(tmp_path / "b.md", "tags: cucina")
+    note(tmp_path / "c.md", 'colour: "#cucina"')
+    for asked in ("tags: #cucina", "tags: cucina"):
+        assert found(tmp_path, asked) == ["a.md", "b.md"]
+    assert found(tmp_path, "tags: #cucina/spezie") == found(tmp_path, "tags: cucina/spezie") == ["a.md"]
+    assert found(tmp_path, "colour: cucina") == [] and found(tmp_path, "colour: #cucina") == ["c.md"]
+    assert holds({"tags": "cucina"}, "tags", "#cucina") is True
+
+
+def test_a_tag_of_thousands_of_levels_costs_no_more_than_a_long_one():
+    """Every ancestor of `a/a/a/…` is as long as its depth: 2,000 levels are 4 MB of texts, and the cost is their square."""
+    deep = "a/" * 2_000 + "a"
+    texts = properties._texts("tags", deep)
+    assert {"a", "a/a", deep} <= texts and sum(map(len, texts)) < 20 * len(deep)
