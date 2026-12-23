@@ -280,10 +280,12 @@ def _sidecar_of(full: Path, allowed: Callable[[str], bool] | None = None) -> Pat
 
 
 # How much of a PDF a note with no hash must hold to stand for it: this share of the PDF's distinct runs of three
-# words. Of 97 pairs labelled blind (2026-12-23), the 56 notes about a PDF hold 0.07 at most and the 35 conversions
-# 0.20 at least; the text of another document on the same theme 0.10, where single words reach 0.71. Of a PDF with
-# fewer runs the share says nothing: a title page is all in any note that quotes the title.
-_HELD_SHARE = 0.15
+# words. Of 97 pairs labelled blind (2026-12-23), the 56 notes about a PDF hold 0.07 at most. A note with three of a
+# PDF's ten pages in it holds 0.3 and must not hide the other seven, so the cut is above that and not at the lowest
+# conversion, 0.20: a conversion under it, one that reads far from the text layer, is indexed twice (3 of the 46
+# conversions of one vault, 15 at 0.5). Of a PDF with fewer runs the share says nothing: a title page is all in any
+# note that quotes the title.
+_HELD_SHARE = 0.4
 _FEWEST_RUNS = 10
 
 
@@ -296,58 +298,77 @@ def _holds_text(note: str, text: str) -> bool:
     return len(own) >= _FEWEST_RUNS and len(own & runs(note)) >= _HELD_SHARE * len(own)
 
 
-def _kept_verdict(rel: str, full: Path, sidecar: Path, beside: dict[str, list]) -> bool | None:
+def _kept_verdict(rel: str, full: Path, sidecar: Path, beside: dict[str, list],
+                  allowed: Callable[[str], bool] | None = None) -> bool | None:
     """Whether the `.md` beside a file stands for it: read and indexed in its
     place. For a PDF, what the build found and keeps (`beside` in the stamps
-    file: the two mtimes it judged, and the verdict), None when either moved or
-    it never looked. Any other file has no text the core can read, so what is
-    beside it is all there is."""
+    file: the two mtimes it judged, and `_judge`'s verdict), None when either
+    moved or it never looked. Any other file has no text the core can read, so
+    what is beside it is all there is."""
     if full.suffix.lower() != ".pdf":
         return True
     pdf, note = _stat(full), _stat(sidecar)
     kept = beside.get(rel)
-    return kept[2] if kept and pdf and note and kept[:2] == [pdf.st_mtime, note.st_mtime] else None
+    return _stands(kept[2:], allowed) if kept and len(kept) == 4 and pdf and note \
+        and kept[:2] == [pdf.st_mtime, note.st_mtime] else None
 
 
-def _judge(rel: str, full: Path, sidecar: Path) -> bool | None:
-    """The verdict on a PDF's note, from the two files: it stands when it says
-    it is a conversion, when it holds the PDF's text, or when the PDF has none
-    a search could miss. None when the note cannot be read."""
+def _stands(verdict: list | None, allowed: Callable[[str], bool] | None = None) -> bool | None:
+    """A verdict is [whether the note stands by itself, where the parts it
+    lists would be]. A list of parts stands while one of them is there and the
+    allow-list admits it, asked at each call: a part deleted or moved touches
+    neither the PDF nor the list."""
+    if verdict is None:
+        return None
+    own, parts = verdict
+    return own or any((allowed is None or allowed(part)) and os.path.isfile(_root() / part) for part in parts)
+
+
+def _judge(rel: str, full: Path, sidecar: Path) -> list | None:
+    """The verdict on a PDF's note, from the two files: what the note says of
+    itself, else whether it holds the PDF's text, or the PDF has none a search
+    could miss. None when the note cannot be read."""
     try:
         note = _read(sidecar)
     except OSError:
         return None
-    if _says_converted(rel, full, note):
-        return True
+    if said := _note_says(rel, full, note):
+        return said
     text = _pdf_text(rel, full)[0]
-    return not text or _holds_text(note, text)
+    return [not text or _holds_text(note, text), []]
 
 
-def _says_converted(rel: str, full: Path, note: str) -> bool:
-    """Whether the note itself says it stands for the file: it carries the
-    conversion's hash, or it is the list of the file's parts, as silica-agent
-    leaves one beside a long PDF with no hash (`document: true` and the PDF's
-    name). Not `source_file` alone: a summary can name the PDF it is about."""
+def _note_says(rel: str, full: Path, note: str) -> list | None:
+    """The verdict a note gives of itself: it carries a conversion's hash, or
+    it is the list of the PDF's parts, which silica-agent leaves beside a long
+    PDF, with no hash on a laptop (`document: true` and the PDF's name). None
+    when it says neither. Not `source_file` alone: a summary can name the PDF
+    it is about."""
     from silica_core.kernel.write.frontmatter import split
 
     if "source_sha256" not in note and "document" not in note:  # before the YAML, as `_conversion_of` does
-        return False
+        return None
     data = split(note)[0]
     if not isinstance(data, dict):
-        return False
-    named = data.get("source_file")
-    return bool(data.get("source_sha256")) or (
-        bool(data.get("document")) and isinstance(named, str) and Path(named).name == full.name
-        and _original_of(full.with_suffix(".md"), named) == rel)
+        return None
+    named, hashed = data.get("source_file"), bool(data.get("source_sha256"))
+    if data.get("document") is True and (hashed or (
+            isinstance(named, str) and Path(named).name == full.name
+            and _original_of(full.with_suffix(".md"), named) == rel)):
+        # In the folder named as the list alone, where a cut writes them: any other link may be to a note that is no part
+        stem = rel[:-len(full.suffix)]
+        if parts := [part for part in _linked_parts(stem + ".md", note) if part.startswith(stem + "/")]:
+            return [False, parts]
+    return [True, []] if hashed else None
 
 
 def _left_out(meta: dict, live: dict[str, float]) -> bool:
-    """Whether the index misses PDFs because of the note beside them: built
-    before the verdicts, or by an older version sharing the folder."""
-    beside, stamps = meta.get("beside"), meta.get("stamps", {})
-    if beside is None:
-        return any(rel.lower().endswith(".pdf") and rel not in stamps and rel[:-4] + ".md" in live for rel in live)
-    return any(not kept[2] and rel in live and rel not in stamps for rel, kept in beside.items())
+    """Whether the index misses PDFs because of the note beside them: judged
+    since and not read yet, or not judged though the note is indexed, as an
+    older version leaves them and an upgrade cut short a part of them."""
+    beside, stamps = meta.get("beside", {}), meta.get("stamps", {})
+    return any(rel.lower().endswith(".pdf") and rel not in stamps
+               and (not beside[rel][2] if rel in beside else rel[:-4] + ".md" in stamps) for rel in live)
 
 
 def _rel(path: str) -> str:
@@ -933,7 +954,7 @@ def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None =
         if sidecar and beside is None:
             beside = _kept_meta().get("beside", {})
         if suffix in _PROSE_SUFFIXES or (suffix == ".pdf" and not (
-                sidecar and _kept_verdict(rel, Path(path), sidecar, beside or {}))):
+                sidecar and _kept_verdict(rel, Path(path), sidecar, beside or {}, allowed))):
             if (st := _stat(path, rel, unlisted)) is None:
                 continue
             out[rel] = st.st_mtime
@@ -1425,7 +1446,7 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             shutil.rmtree(_paths.index_dir() / "sections", ignore_errors=True)
         stamps: dict[str, float] = meta["stamps"]
         skipped: dict[str, dict] = meta.setdefault("no_text", {})
-        # PDF with a `.md` beside it -> [its mtime, the note's, whether the note stands for it] (`_kept_verdict`)
+        # PDF with a `.md` beside it -> [its mtime, the note's, whether the note stands for it, the parts it lists] (`_kept_verdict`)
         beside: dict[str, list] = meta.setdefault("beside", {})
         units: dict[str, list[str]] = meta.setdefault("units", {})  # code file -> its unit keys
         code_at: dict[str, float] = meta.setdefault("code_at", {})  # code file -> its stamp when these rules cut it
@@ -1491,9 +1512,10 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
             if rel.lower().endswith(".pdf"):
                 if note := notes.get(rel):
                     note_at = _stat(note)  # before the read: a note edited meanwhile is judged again
-                    if (stands := _kept_verdict(rel, root / rel, note, beside)) is None \
-                            and (stands := _judge(rel, root / rel, note)) is not None and note_at:
-                        beside[rel] = [mt, note_at.st_mtime, stands]
+                    if (stands := _kept_verdict(rel, root / rel, note, beside)) is None:
+                        stands = _stands(judged := _judge(rel, root / rel, note))
+                        if judged and note_at:
+                            beside[rel] = [mt, note_at.st_mtime, *judged]
                     if stands:
                         skipped.pop(rel, None)
                         if stamps.pop(rel, None) is not None:
@@ -1740,9 +1762,9 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
             sidecar = full.with_suffix(".md")
             skip = skipped.get(rel, {})
             admitted = _sidecar_of(full, allowed)
-            stands = admitted and _kept_verdict(rel, full, admitted, beside)
+            stands = admitted and _kept_verdict(rel, full, admitted, beside, allowed)
             if admitted and stands is None:  # only the build opens the PDF: until then it reads `changed`
-                stands = _says_converted(rel, full, _head(admitted))
+                stands = _stands(_note_says(rel, full, _head(admitted)), allowed)
             if stands:
                 converted = _read(sidecar)
                 row.update(status="excluded", reason=f"converted: {sidecar.relative_to(root).as_posix()}",
@@ -2727,9 +2749,9 @@ def _served(rel: str, allowed: Callable[[str], bool] | None = None, asked: str =
         sidecar = full.with_suffix(".md")
         # a sidecar outside the list is not beside the file, as in a root without it
         admitted = _sidecar_of(full, allowed)
-        stands = admitted and _kept_verdict(rel, full, admitted, _kept_meta().get("beside", {}))
+        stands = admitted and _kept_verdict(rel, full, admitted, _kept_meta().get("beside", {}), allowed)
         if admitted and stands is None:
-            stands = _judge(rel, full, admitted)
+            stands = _stands(_judge(rel, full, admitted), allowed)
         if stands:
             text = _read(sidecar)
             source_state = _source_state(full, text)
@@ -2764,6 +2786,14 @@ def _marked_page(text: str, section: str, rel: str) -> tuple[int, int | None] | 
     return len(text[:marks[at][0]].splitlines()) + 1, end
 
 
+def _linked_parts(listed: str, text: str) -> list[str]:
+    """Where the parts a list links would be: the folder named as the list,
+    where a cut writes them, then beside it, then at their own path."""
+    here = Path(listed).parent
+    links = dict.fromkeys(m.group(1).strip() for m in _WIKILINK.finditer(text))
+    return list(dict.fromkeys((at / f"{t}.md").as_posix() for t in links for at in (here / Path(listed).stem, here, Path())))
+
+
 def _part_with_page(source: str, listed: str, text: str, section: str,
                     allowed: Callable[[str], bool] | None = None) -> str | None:
     """The part note whose marker opens the page `section` names, when
@@ -2779,9 +2809,7 @@ def _part_with_page(source: str, listed: str, text: str, section: str,
     is why it is not the first place looked."""
     if not _PAGE.fullmatch(section.strip()) or not _lists_parts(listed, text):
         return None
-    here = Path(listed).parent
-    links = dict.fromkeys(m.group(1).strip() for m in _WIKILINK.finditer(text))
-    near = list(dict.fromkeys((at / f"{t}.md").as_posix() for t in links for at in (here / Path(listed).stem, here, Path())))
+    near = _linked_parts(listed, text)
 
     def candidates():
         yield from near

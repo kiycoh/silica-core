@@ -216,8 +216,140 @@ def test_a_list_that_names_a_pdf_outside_the_list_of_paths_does_not_stand(root):
     assert root.rows(within=within)["dam.pdf"] == {"status": "indexed"}
 
 
-def test_a_note_that_names_the_pdf_and_is_no_list_is_judged_by_its_text(root):
-    write(root.folder / "dam.md", listed("dam.pdf", flag=""), at=1_700_000_000)
+@pytest.mark.parametrize("flag", ["", "document: Paper on dams\n", "document: false\n", 'document: "true"\n', "document: 1\n"])
+def test_a_note_that_names_the_pdf_and_is_no_list_is_judged_by_its_text(root, flag):
+    cut(root, "")
+    note = listed("dam.pdf", flag=flag) + "\nWhat this document says of the dam.\n"
+    write(root.folder / "dam.md", note, at=1_700_000_000)
+    assert "dam.pdf" in root.found("turbine shaft crack") and root.rows()["dam.pdf"] == {"status": "indexed"}
+    write(root.folder / "dam.md", note + TEXT, at=1_700_000_100)
+    assert "dam.pdf" not in root.found("turbine shaft crack") and root.rows()["dam.pdf"]["status"] == "excluded"
+
+
+@pytest.mark.parametrize("hashed", [False, True])
+def test_a_list_stands_only_while_one_of_its_parts_is_there(root, hashed):
+    digest = f'source_sha256: "{hashlib.sha256((root.folder / "dam.pdf").read_bytes()).hexdigest()}"\n' if hashed else ""
+    cut(root, listed("dam.pdf", flag="document: true\n" + digest))
+    assert root.found("turbine shaft crack") == ["dam/dam-1-part.md"]
+    first, second, away = (root.folder / p for p in ("dam/dam-1-part.md", "dam/dam-2-part.md", "dam-1-part.txt"))
+    first.rename(away)
+    root.found("turbine shaft crack")
+    assert root.rows()["dam.pdf"]["status"] == "excluded", "a part is still there"
+    second.unlink()
+    away.unlink()
+    assert root.found("turbine shaft crack") == ["dam.pdf"], "neither the PDF nor the list moved"
+    assert root.rows()["dam.pdf"] == {"status": "indexed"} and root.core.silica_read("dam.pdf")["path"] == "dam.pdf"
+    write(first, PAGES[0])
+    assert root.found("turbine shaft crack") == ["dam/dam-1-part.md"] and root.rows()["dam.pdf"]["status"] == "excluded"
+
+
+def test_a_link_to_another_note_is_no_part(root):
+    # a link added by hand to the list itself, or to a note beside it, is there when every part is gone
+    write(root.folder / "valve.md", "# Valve\n")
+    write(root.folder / "dam.md", listed("dam.pdf") + "\nSee [[valve]], and [[dam]].\n")
+    assert root.found("turbine shaft crack") == ["dam.pdf"] and root.rows()["dam.pdf"] == {"status": "indexed"}
+
+
+def test_a_verdict_of_another_shape_is_taken_again(root, monkeypatch):
+    # an index another version wrote: a search must not fail on it
+    write(root.folder / "dam.md", ABOUT)
+    root.core.build_index()
+    meta = orjson.loads((root.index / "stamps.json").read_bytes())
+    meta["beside"]["dam.pdf"] = [*meta["beside"]["dam.pdf"][:2], True]
+    (root.index / "stamps.json").write_bytes(orjson.dumps(meta))
+    monkeypatch.setattr(root.core, "_KEPT_STAMPS", None)
     assert root.found("turbine shaft crack") == ["dam.pdf"]
-    write(root.folder / "dam.md", listed("dam.pdf", flag="") + TEXT, at=1_700_000_100)
+
+
+def test_a_part_outside_the_list_of_paths_does_not_make_the_list_stand(root):
+    cut(root, listed("dam.pdf"))
+    within = ["dam.pdf", "dam.md"]
+    for _ in range(2):  # before any index, then after it
+        assert root.rows(within=within)["dam.pdf"] == {"status": "changed"}
+        assert root.core._run_read("dam.pdf", within=within)["path"] == "dam.pdf"
+        assert root.rows(within=["dam", *within])["dam.pdf"]["status"] == "excluded"
+        root.core.build_index()
+
+
+def test_a_list_whose_parts_are_gone_before_any_index_does_not_stand(root):
+    write(root.folder / "dam.md", listed("dam.pdf"))
+    assert root.rows()["dam.pdf"] == {"status": "changed"} and root.core.silica_read("dam.pdf")["path"] == "dam.pdf"
+    assert root.found("turbine shaft crack") == ["dam.pdf"]
+
+
+def ten_pages() -> list[str]:
+    """Ten pages of sixty words, none twice, so that a page is a tenth of the runs."""
+    return ["\n".join(" ".join(f"page{p}line{n}word{w}" for w in range(10)) for n in range(6)) for p in range(10)]
+
+
+@pytest.mark.parametrize("note", ["a summary that quotes two pages", "a study note with three pages pasted",
+                                  "a conversion stopped at its second page"])
+def test_a_note_with_some_of_the_pages_does_not_hide_the_others(root, note):
+    pages = ten_pages()
+    (root.folder / "dam.pdf").write_bytes(pdf_bytes(pages))
+    write(root.folder / "dam.md", {
+        "a summary that quotes two pages": f"# Summary\n\nThe author says:\n\n> {pages[2]}\n\nand then:\n\n> {pages[6]}\n\nI agree.\n",
+        "a study note with three pages pasted": "# To learn\n\n" + "\n\nWhy?\n\n".join(pages[3:6]),
+        "a conversion stopped at its second page": "\n\n".join(pages[:2])}[note])
+    assert root.found("page9line3word4") == ["dam.pdf"]
+    assert root.rows()["dam.pdf"] == {"status": "indexed"}
+
+
+@pytest.mark.parametrize(("lines", "stands"), [(21, False), (27, True)])
+def test_a_note_stands_from_two_fifths_of_the_text(root, lines, stands):
+    # of 60 lines: 0.35 and 0.45 of the runs, so that the cut moves with a measure and not by hand
+    pages = ten_pages()
+    (root.folder / "dam.pdf").write_bytes(pdf_bytes(pages))
+    write(root.folder / "dam.md", "\n".join("\n".join(pages).split("\n")[:lines]))
+    root.core.build_index()
+    assert root.rows()["dam.pdf"]["status"] == ("excluded" if stands else "indexed")
+
+
+def test_a_pdf_that_changes_is_judged_again(root):
+    write(root.folder / "dam.md", TEXT)
     assert root.found("turbine shaft crack") == ["dam.md"]
+    (root.folder / "dam.pdf").write_bytes(pdf_bytes(["Another report altogether, on the quagga mussels found in the outlet pipe this summer."]))
+    os.utime(root.folder / "dam.pdf", (1_900_000_000, 1_900_000_000))
+    assert root.found("quagga mussels") == ["dam.pdf"]
+
+
+def test_an_upgrade_cut_short_is_finished_by_the_next_search(root, monkeypatch):
+    names = [f"dam{n}" for n in range(root.core.STALE_BUDGET + 40)]
+    for name in names:
+        write(root.folder / f"{name}.md", ABOUT)
+    root.core.build_index()
+    meta = orjson.loads((root.index / "stamps.json").read_bytes())
+    meta.pop("beside", None)
+    (root.index / "stamps.json").write_bytes(orjson.dumps(meta))
+    for n, name in enumerate(names):
+        (root.folder / f"{name}.pdf").write_bytes(pdf_bytes([*PAGES, f"The marker of this one is quagga{n}, said on its own page."]))
+    monkeypatch.setattr(root.core, "_KEPT_STAMPS", None)
+    judge, judged = root.core._judge, []
+
+    def killed(rel, *rest):
+        if len(judged) == 20:
+            raise KeyboardInterrupt
+        judged.append(rel)
+        return judge(rel, *rest)
+    with monkeypatch.context() as cut_short:
+        cut_short.setattr(root.core, "_FLUSH_S", 0)
+        cut_short.setattr(root.core, "_FLUSH_SPACING", 0)
+        cut_short.setattr(root.core, "_judge", killed)
+        with pytest.raises(KeyboardInterrupt):
+            root.found("quagga1")
+    kept = orjson.loads((root.index / "stamps.json").read_bytes())["beside"]
+    assert 0 < len(kept) <= 20, "the verdicts are saved as they are taken"
+    monkeypatch.setattr(root.core, "_KEPT_STAMPS", None)  # another process
+    left = next(n for n, name in enumerate(names) if f"{name}.pdf" not in kept)
+    assert root.found(f"quagga{left}") == [f"dam{left}.pdf"]
+    assert root.core.index_state()["pending"] == 0
+
+
+def test_many_new_pairs_still_wait_for_the_build(root, monkeypatch):
+    root.core.build_index()
+    for n in range(root.core.STALE_BUDGET + 5):  # a folder just copied in, not an index an older version left
+        write(root.folder / f"new{n}.md", ABOUT)
+        (root.folder / f"new{n}.pdf").write_bytes(pdf_bytes(PAGES))
+    monkeypatch.setattr(root.core, "build_index", lambda **kw: pytest.fail("a search read them all"))
+    root.found("turbine shaft crack")
+    assert root.core.index_state()["pending"] == 2 * (root.core.STALE_BUDGET + 5)
