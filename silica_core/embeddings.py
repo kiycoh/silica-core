@@ -259,10 +259,10 @@ def warm_up() -> threading.Thread:
             if not enabled():
                 _MODE["state"] = "off"
                 return
-            if load() is None:  # minutes of building are ahead, and no search waits for them
-                core.gather_properties()
             _tell_of_other_vectors()
             _LEXICAL.set()
+            if load() is None:  # minutes of building are ahead, and no search waits for them
+                core._gather_apart()
             if _local_model():
                 _static_model()  # loaded, or fetched, now: `ready` promises the first query no wait and no surprise
                 codewords.unavailable()  # the same for its table, when it is on disk
@@ -280,7 +280,7 @@ def warm_up() -> threading.Thread:
         finally:
             _LEXICAL.set()
             _SETTLED.set()
-            core.gather_properties()  # last: it holds back no search
+            core._gather_apart()  # once a first search has its vectors
         if _MODE["state"] == "ready":
             fetch_code_words()  # after `ready`: the search goes without until it lands
 

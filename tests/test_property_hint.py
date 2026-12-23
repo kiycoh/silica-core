@@ -5,6 +5,7 @@
 criterion found nothing, and, with no `prop`, which keys there are to ask by."""
 import json
 import os
+import threading
 
 import pytest
 
@@ -180,6 +181,9 @@ def test_the_servers_start_gathers_the_keys(vault, monkeypatch):
     embeddings.set_retrieval("local-hybrid")
     monkeypatch.setattr(embeddings, "enabled", lambda: False)
     embeddings.warm_up().join(10)
+    for thread in threading.enumerate():
+        if thread.name == "silica-properties":
+            thread.join(10)
     assert core.silica_search("invoice")["scope"]["properties"][0] == "type (text, 1 value): 3 notes"
 
 
@@ -226,10 +230,38 @@ def test_vectors_that_are_there_are_loaded_before_the_keys_are_gathered(vault, m
     monkeypatch.setattr(embeddings, "_local_model", lambda: False)
     monkeypatch.setattr("silica_core.models.wait_first_answer", lambda url: None)
     monkeypatch.setattr(core, "build_index", lambda embed=False: order.append("vectors" if embed else "words") or {})
-    monkeypatch.setattr(core, "gather_properties", lambda: order.append("keys"))
+    monkeypatch.setattr(core, "_gather_apart", lambda: order.append("keys" if embeddings._LEXICAL.is_set() else "too soon"))
     for held, expected in (({}, ["words", "vectors", "keys"]), (None, ["words", "keys", "vectors", "keys"])):
         order.clear()
         monkeypatch.setattr(embeddings, "load", lambda held=held: held)
         embeddings.set_retrieval("local-hybrid")
         embeddings.warm_up().join(10)
         assert order == expected
+
+
+def test_keys_that_cannot_be_gathered_cost_the_search_nothing_else(vault, monkeypatch):
+    vault(many("type: Task"))
+    fetched = []
+    monkeypatch.setattr(embeddings, "enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "_local_model", lambda: False)
+    monkeypatch.setattr(embeddings, "load", lambda: None)
+    monkeypatch.setattr(embeddings, "fetch_code_words", lambda: fetched.append(1))
+    monkeypatch.setattr("silica_core.models.wait_first_answer", lambda url: None)
+    monkeypatch.setattr(core, "build_index", lambda embed=False: {})
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+
+    def broken():
+        raise RuntimeError("a frontmatter nobody thought of")
+    monkeypatch.setattr(core, "gather_properties", broken)
+    embeddings.set_retrieval("local-hybrid")
+    embeddings.warm_up().join(10)
+    assert embeddings.warmup_state()["state"] == "ready" and fetched == [1]
+
+
+def test_a_search_with_no_words_is_answered_as_before(vault):
+    vault(many("type: Task"))
+    before = [core.silica_search(""), core.silica_search("invoice", folder="none")]
+    assert told()
+    after = [core.silica_search(""), core.silica_search("invoice", folder="none")]
+    after[0].get("scope", {}).pop("properties", None)
+    assert after == before
