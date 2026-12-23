@@ -99,8 +99,9 @@ answer:
 A source the folder lacks comes in through the harness's own tools (web
 search, a download), saved into the corpus and searched like the rest.
 Name what was saved: the full text, an abstract, or a report someone
-derived from it; they do not cite the same. A `.md` beside a PDF was
-converted from it, and reading either path reports `source_state`:
+derived from it; they do not cite the same. Where `silica_files` calls a
+PDF `converted`, the `.md` beside it was converted from it, and reading
+either path reports `source_state`:
 `stale` when the PDF changed after the conversion, `unverifiable` when the
 sidecar records no hash, and then the citation is to the `.md`, not to the
 PDF.
