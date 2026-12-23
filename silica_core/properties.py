@@ -450,7 +450,9 @@ def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -
         entry["kinds"] = kinds
     if to:
         entry["to"] = dict(_commonest(to))
-    if readings := [(reading, rel) for rel, given in _placing(key.dates, key.numbers).items() for reading in given]:
+    placing = _placing(key.dates, key.numbers)
+    if key.kinds["date" if placing is key.dates else "number"] * 2 > key.kinds.total():  # 5 numbers in 3,130 are no range
+        readings = [(reading, rel) for rel, given in placing.items() for reading in given]
         entry["min"], entry["max"] = (written(notes[rel], name, reading) for reading, rel in (min(readings), max(readings)))
     if kind in ("date", "number"):
         return entry
@@ -494,7 +496,8 @@ def _narrowed(entry: Mapping[str, Any], values: int, cut: list[str]) -> dict[str
 def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str, Any]:
     """The keys the notes carry, those more notes carry first, each with its
     kind and its values or its range. Over its size the long texts are cut,
-    then the values, then the keys, and each cut is counted. `links_reach` looks the links' names up among `notes`."""
+    then the values, then the keys, and each cut is counted: every key has one
+    value before the first keys have more. `links_reach` looks the links' names up among `notes`."""
     global _TOLD
     kept = _TOLD
     # by identity: a note not read again is the same object, and one whose list holds itself cannot be compared
@@ -508,12 +511,26 @@ def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str
                for name, key in keys[:_KEYS]]
     counts = {"notes": len(notes), "with_properties": sum(any(note.texts.values()) for note in notes.values()),
             "unreadable": sum(note.props is None for note in notes.values())}
-    told: dict[str, Any] = {**counts, "keys": entries, "more_keys": len(keys) - len(entries)}
-    for values, listed in [(n, len(entries)) for n in range(_VALUES, -1, -1)] + [(0, n) for n in range(len(entries), -1, -1)]:
-        if len(json.dumps(told, ensure_ascii=False)) <= _SIZE:
-            break
+
+    def showing(values: list[int]) -> dict[str, Any]:
+        """The first keys, one for each of `values`: how many each shows."""
         cut: list[str] = []
-        shown = [_narrowed(entry, values, cut) for entry in entries[:listed]]
-        told = {**counts, "keys": shown, "more_keys": len(keys) - listed, **({"cut": len(cut)} if cut else {})}
+        shown = [_narrowed(entry, most, cut) for entry, most in zip(entries, values)]
+        return {**counts, "keys": shown, "more_keys": len(keys) - len(shown), **({"cut": len(cut)} if cut else {})}
+
+    def fits(told: Mapping[str, Any]) -> bool:
+        return len(json.dumps(told, ensure_ascii=False)) <= _SIZE
+
+    told: dict[str, Any] = {**counts, "keys": entries, "more_keys": len(keys) - len(entries)}
+    if not fits(told) and not fits(told := showing([_VALUES] * len(entries))):
+        values = [1] * len(entries)
+        if not fits(showing(values)):
+            values = [0] * len(entries)
+        while not fits(told := showing(values)):
+            values.pop()
+        for at, entry in enumerate(entries[:len(values)]):
+            has = min(_VALUES, max(len(entry.get(field, ())) for field in ("values", "to")))
+            while values[at] < has and fits(more := showing([*values[:at], values[at] + 1, *values[at + 1:]])):
+                values[at], told = values[at] + 1, more
     _TOLD = (notes, links_reach, told)
     return copy.deepcopy(told)

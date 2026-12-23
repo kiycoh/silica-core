@@ -40,7 +40,7 @@ def test_a_key_of_several_kinds_is_mixed_and_gives_the_count_of_each(vault):
     told = vault({"a.md": "due: 2026-01-01\nmeta: {a: 1}\nm: {b: 2}", "b.md": "due: [2026-01-02, TBD, 7]\nmeta: word\ndone: true",
                   "c.md": "due: {on: 2026-01-01}\ndone: [false, '']"}).vocabulary()
     assert key(told, "due") == {"key": "due", "kind": "mixed", "kinds": {"date": 2, "mapping": 1, "number": 1, "text": 1}, "notes": 3,
-                                "min": "2026-01-01", "max": "2026-01-02", "values": [["2026-01-01", 1], ["2026-01-02", 1], ["7", 1], ["TBD", 1]], "more": 0}
+                                "values": [["2026-01-01", 1], ["2026-01-02", 1], ["7", 1], ["TBD", 1]], "more": 0}
     assert key(told, "meta") == {"key": "meta", "kind": "text", "kinds": {"mapping": 1, "text": 1}, "notes": 2,
                                  "values": [["word", 1]], "more": 0}  # a mapping is counted and is no value
     assert key(told, "m") == {"key": "m", "kind": "text", "kinds": {"mapping": 1}, "notes": 1, "values": [], "more": 0}
@@ -206,14 +206,39 @@ def test_a_tag_is_one_value_with_its_sign_and_without(vault):
 
 
 def test_a_mixed_key_has_the_range_its_order_would_use(vault):
-    engine = vault({"a.md": "when: 2026-03-01\nsize: [1, 2, 3, 4]\neven: 2026-01-01\nlinks: '[[a]]'", "b.md": "when: 2025-01-01\nsize: 2026-01-01\neven: 5",
+    engine = vault({"a.md": "when: 2026-03-01\nsize: [1, 2, 3, 4]\neven: 2026-01-01\nlinks: '[[a]]'", "b.md": "when: [2025-01-01, 2025-06-01]\nsize: 2026-01-01\neven: 5",
                     "c.md": "when: 24/10/2025 14:12\nsize: 2026-02-01\nlinks: soon", "d.md": "when: 7"})
     told = engine.vocabulary()
-    assert key(told, "when") == {"key": "when", "kind": "mixed", "notes": 4, "kinds": {"date": 2, "number": 1, "text": 1},
+    assert key(told, "when") == {"key": "when", "kind": "mixed", "notes": 4, "kinds": {"date": 3, "number": 1, "text": 1},
                                  "min": "2025-01-01", "max": "2026-03-01",
-                                 "values": [["2025-01-01", 1], ["2026-03-01", 1], ["24/10/2025 14:12", 1], ["7", 1]], "more": 0}
-    # more numbers, in fewer notes; and as many notes of each
-    assert (key(told, "size")["min"], key(told, "size")["max"]) == ("2026-01-01", "2026-02-01")
-    assert key(told, "even")["min"] == key(told, "even")["max"] == "2026-01-01" and "min" not in key(told, "links")
-    for name in ("when", "size", "even"):
-        assert key(told, name)["min"] == engine.files(order=name)["files"][0]["value"]
+                                 "values": [["2025-01-01", 1], ["2025-06-01", 1], ["2026-03-01", 1], ["24/10/2025 14:12", 1], ["7", 1]], "more": 0}
+    assert key(told, "when")["min"] == engine.files(order="when")["files"][0]["value"]
+    # `size` goes by its dates, in more notes, and they are 2 of 6 values; half is not most
+    assert not any("min" in key(told, name) or "max" in key(told, name) for name in ("size", "even", "links"))
+
+
+def test_the_keys_most_notes_carry_keep_their_values(vault):
+    """15 keys alike would fill the size with a few values each: the first are whole, and no key has none."""
+    notes = {f"{at:02}.md": "\n".join(f"key{i:02}: {i:02} v{at:02}" for i in range(15)) + f"\npeople: \"[[p{at}]]\"" for at in range(20)}
+    told = vault(notes | {f"p{at}.md": f"kind: K\ntype: T{at}" for at in range(6)}).vocabulary()
+    shown = [len(key(told, f"key{i:02}")["values"]) for i in range(15)]
+    assert shown[:8] == [20] * 8 and shown[-1] == 1 and sorted(shown, reverse=True) == shown
+    assert len(written_out(told)) <= 4096 and told["more_keys"] == 0
+    assert all(k["more"] == 20 - len(k["values"]) for k in told["keys"] if k["key"].startswith("key"))
+
+
+def test_links_that_are_half_of_the_values_say_no_types(vault):
+    told = vault({"a.md": 'half: "[[b]]"\nmost: ["[[b]]", "[[c]]", x]', "b.md": "half: word\ntype: Person"}).vocabulary()
+    assert "to" not in key(told, "half") and key(told, "most")["to"] == {"": 1, "Person": 1}
+
+
+def test_a_key_written_twice_in_one_note_is_the_first(vault):
+    told = vault({"a.md": "Due: one\ndue: two"}).vocabulary()
+    assert key(told, "due") == {"key": "due", "kind": "text", "notes": 1, "values": [["one", 1]], "more": 0}
+
+
+def test_types_that_are_one_once_cut_are_counted_together(vault):
+    kinds = [worst("text", 1), worst("text", 1) + "!"]  # they differ past the 40th character
+    told = vault({f"{at}.md": f"type: {kinds[at]}\npeople: ['[[0]]', '[[1]]']\nlong: {'x' * 4000}"
+                  for at in (0, 1)}).vocabulary()
+    assert key(told, "people")["to"] == {kinds[0][:39] + "…": 2}
