@@ -242,3 +242,11 @@ def test_types_that_are_one_once_cut_are_counted_together(vault):
     told = vault({f"{at}.md": f"type: {kinds[at]}\npeople: ['[[0]]', '[[1]]']\nlong: {'x' * 4000}"
                   for at in (0, 1)}).vocabulary()
     assert key(told, "people")["to"] == {kinds[0][:39] + "…": 2}
+
+
+def test_a_vocabulary_leaves_nothing_of_its_own_with_the_notes(vault, monkeypatch):
+    """What a filter compares is kept with each note, for the key asked: a vocabulary asks for all of them, once."""
+    engine = vault({"a.md": "type: Task\ndue: 2026-01-01\npeople: '[[a]]'", "b.md": "n: [1, 2]\nempty: ''"})
+    monkeypatch.setattr(properties, "_texts", lambda *a: pytest.fail("widened for a filter nobody asked"))
+    monkeypatch.setattr(properties._Note, "readings", lambda *a: pytest.fail("kept for a comparison nobody asked"))
+    assert engine.vocabulary()["with_properties"] == 2 and [k["key"] for k in engine.vocabulary()["keys"]] == ["due", "n", "people", "type"]
