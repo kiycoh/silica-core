@@ -355,9 +355,11 @@ def _note_says(rel: str, full: Path, note: str) -> list | None:
     if data.get("document") is True and (hashed or (
             isinstance(named, str) and Path(named).name == full.name
             and _original_of(full.with_suffix(".md"), named) == rel)):
-        # In the folder named as the list alone, where a cut writes them: any other link may be to a note that is no part
+        # In the folder named as the list alone, where a cut writes them: any other link may be to a note that is no
+        # part, and one that climbs out with `..` would tell whether a file the reader may not see is there
         stem = rel[:-len(full.suffix)]
-        if parts := [part for part in _linked_parts(stem + ".md", note) if part.startswith(stem + "/")]:
+        if parts := [part for part in _linked_parts(stem + ".md", note)
+                     if part.startswith(stem + "/") and ".." not in part.split("/")]:
             return [False, parts]
     return [True, []] if hashed else None
 
@@ -960,9 +962,10 @@ def _inventory(base: Path | None = None, allowed: Callable[[str], bool] | None =
             out[rel] = st.st_mtime
             if walked is not None:
                 walked.append((rel, path, st))
-            if allowed is not None and suffix == ".pdf" and sidecar is None and Path(path).with_suffix(".md").is_file() \
+            if allowed is not None and suffix == ".pdf" and Path(path).with_suffix(".md").is_file() \
+                    and (sidecar is None or _kept_verdict(rel, Path(path), sidecar, beside or {})) \
                     and not _pdf_text(rel, Path(path))[0]:
-                unextracted.append(rel)  # its sidecar is outside the list, so its own text layer is all it has
+                unextracted.append(rel)  # its sidecar, or the parts that lists, are outside the list: its own text layer is all it has
         elif _is_code(rel):
             if (st := _stat(path, rel, unlisted)) is None:
                 continue
@@ -1774,9 +1777,10 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
                     partly[rel] = len(page_list(noted))
             elif suffix != ".pdf":
                 row.update(status="unconverted", reason=_NO_SIDECAR)
-            elif admitted is None and stamps.get(rel) != st.st_mtime and sidecar.is_file():
-                # the index holds the sidecar, which the list does not admit, not
-                # this PDF: its own text layer says what it is
+            elif (admitted is None or _kept_verdict(rel, full, admitted, beside)) \
+                    and stamps.get(rel) != st.st_mtime and sidecar.is_file():
+                # the index holds the sidecar or the parts it lists, which the list does not
+                # admit, not this PDF: its own text layer says what it is
                 # A text layer reads "changed" and a scoped search cannot find it: the
                 # index ranks the outside sidecar, and a per-scope index is not built
                 # (accepted 2026-12-11; reopen by 2027-06-11, or at the first workspace that lists

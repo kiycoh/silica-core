@@ -271,6 +271,40 @@ def test_a_part_outside_the_list_of_paths_does_not_make_the_list_stand(root):
         root.core.build_index()
 
 
+@pytest.mark.parametrize("link", ["../private/x", "../../outside", "../valve"])
+def test_a_list_does_not_tell_whether_a_file_out_of_its_folder_is_there(root, link):
+    (root.folder / "dam").mkdir()
+    (root.folder / "private").mkdir()
+    write(root.folder / "dam.md", listed("dam.pdf") + f"\n[[{link}]]\n")
+    target, within = root.folder / "dam" / f"{link}.md", ["dam.pdf", "dam.md", "dam"]
+
+    def told() -> list:
+        root.core.build_index()
+        return [root.rows(within=within), root.found("turbine shaft crack", within=within), root.found("turbine shaft crack"),
+                root.core._run_read("dam.pdf", within=within)["path"], root.core.unreadable(within=within)["files"]]
+    absent = told()
+    write(target, "# Not a part\n")
+    assert told() == absent and absent[1:4] == [["dam.pdf"], ["dam.pdf"], "dam.pdf"]
+
+
+def test_a_scan_with_a_note_not_judged_yet_is_changed_under_a_list_of_paths_too(root):
+    (root.folder / "dam.pdf").write_bytes(pdf_bytes(["", ""]))
+    write(root.folder / "dam.md", ABOUT)
+    assert root.rows(within=["dam.pdf", "dam.md"])["dam.pdf"] == root.rows()["dam.pdf"] == {"status": "changed"}
+
+
+def test_a_scan_whose_parts_are_outside_the_list_of_paths_is_said_unread(root):
+    # as in a root of those two files alone: no text in the PDF, and none in the list
+    (root.folder / "dam.pdf").write_bytes(pdf_bytes(["", ""]))
+    cut(root, listed("dam.pdf"))
+    root.core.build_index()
+    within = ["dam.pdf", "dam.md"]
+    assert root.rows(within=within)["dam.pdf"]["status"] == "unconverted"
+    assert [f["path"] for f in root.core.unreadable(within=within)["files"]] == ["dam.pdf"]
+    assert root.core._run_search("turbine shaft crack", within=within)["scope"]["unconverted"] == 1
+    assert root.core.unreadable()["files"] == root.core.unreadable(within=["dam", *within])["files"] == []
+
+
 def test_a_list_whose_parts_are_gone_before_any_index_does_not_stand(root):
     write(root.folder / "dam.md", listed("dam.pdf"))
     assert root.rows()["dam.pdf"] == {"status": "changed"} and root.core.silica_read("dam.pdf")["path"] == "dam.pdf"
