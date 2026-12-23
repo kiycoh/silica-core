@@ -252,3 +252,12 @@ def test_a_text_is_a_comparison_only_when_a_date_or_a_number_follows_its_first_o
         with pytest.raises(ValueError, match="key: value.*due >= 2026-12-23") as refused:
             parse_criteria([bad])
         assert repr(bad) in str(refused.value)
+
+
+def test_a_number_too_long_to_write_makes_its_note_unreadable_and_stops_nothing(tmp_path):
+    """Python writes no int of over 4,300 digits, and YAML reads one from hexadecimal."""
+    note(tmp_path / "a.md", "id: 0x" + "f" * 5000 + "\nstatus: open")
+    note(tmp_path / "b.md", "status: open")
+    told = read_map(walk_of(tmp_path))
+    assert told["unreadable"] == ["a.md"] and list(told["props"]) == ["b.md"] and told["notes"] == 2
+    assert found(tmp_path, "status: open") == ["b.md"]
