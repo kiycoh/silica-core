@@ -98,14 +98,15 @@ def _as_number(value: Any) -> int | float | None:
     return value if isinstance(value, int) or math.isfinite(value) else None
 
 
-def _comparable(note: _Note, asked: Comparison) -> tuple[Any, ...]:
-    """The property's values that are of the bound's kind."""
-    return (note.dates if isinstance(asked.bound, datetime.datetime) else note.numbers).get(asked.key, ())
+def _comparable(note: _Note, asked: Comparison) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """The property's values that are of the bound's kind, and those of the other."""
+    dates, numbers = note.dates.get(asked.key, ()), note.numbers.get(asked.key, ())
+    return (dates, numbers) if isinstance(asked.bound, datetime.datetime) else (numbers, dates)
 
 
-def _compares(note: _Note, asked: Comparison) -> bool:
-    """Whether any of the property's values is on the asked side of the bound."""
-    holds_for, bound, values = _OPERATORS[asked.op], asked.bound, _comparable(note, asked)
+def _compares(values: tuple[Any, ...], asked: Comparison) -> bool:
+    """Whether any of a property's values, all of the bound's kind, is on the asked side of it."""
+    holds_for, bound = _OPERATORS[asked.op], asked.bound
     if asked.whole_day and isinstance(bound, datetime.datetime):
         return any(holds_for(when.date(), bound.date()) for when in values)
     return any(holds_for(value, bound) for value in values)
@@ -254,6 +255,7 @@ class Matched(NamedTuple):
     unreadable: int
     uncomparable: int = 0  # notes that carry a key asked by comparison, with no value of the bound's kind
     notes: Mapping[str, _Note] = {}  # those of `paths`, for `in_order`
+    hints: tuple[str, ...] = ()  # what to write instead of a criterion that was read as something else
 
 
 def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison], order_key: str = "") -> Matched:
@@ -261,21 +263,49 @@ def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison]
     `order_key` narrows nothing and is named among `unknown` as theirs are."""
     keys = [criterion[0] for criterion in asked] + [order_key] * bool(order_key)
     unknown = set(keys)
-    compared = [criterion for criterion in asked if isinstance(criterion, Comparison)]
+    compared = [(at, c) for at, c in enumerate(asked) if isinstance(c, Comparison)]
+    with_operator = [(at, c) for at, c in enumerate(asked) if not isinstance(c, Comparison) and c[1][0] in "<>"]
+    passed_by, own_kind, other_kind = [0] * len(asked), [0] * len(asked), [0] * len(asked)  # notes, by criterion
     accepted = [(c[0], _accepted(c[0], c[1])) for c in asked if not isinstance(c, Comparison)]
     passing: dict[str, _Note] = {}
     unreadable = uncomparable = 0
     for rel, note in _notes(walked):
         unreadable += note.props is None
-        if compared:
-            uncomparable += any(bool(note.texts.get(c.key)) and not _comparable(note, c) for c in compared)
+        compares, lacking = True, False
+        for at, c in compared:
+            own, other = _comparable(note, c)
+            passes = _compares(own, c)
+            compares = compares and passes
+            lacking = lacking or (not own and bool(note.texts.get(c.key)))
+            passed_by[at] += passes
+            own_kind[at] += bool(own)
+            other_kind[at] += bool(other)
+        uncomparable += lacking
+        for at, equality in with_operator:
+            passed_by[at] += not _accepted(*equality).isdisjoint(note.texts.get(equality[0], ()))
         if unknown:
             unknown -= {key for key in unknown if note.texts.get(key)}
-        if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted) \
-                and all(_compares(note, c) for c in compared):
+        if compares and all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
             passing[rel] = note
+    hints = [_misread(c, c[0] in unknown, other_kind[at] > own_kind[at]) for at, c in enumerate(asked) if not passed_by[at]]
     return Matched(frozenset(passing), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable,
-                   uncomparable, passing)
+                   uncomparable, passing, tuple(hint for hint in hints if hint))
+
+
+def _misread(asked: tuple[str, str] | Comparison, key_is_unknown: bool, holds_the_other_kind: bool) -> str:
+    """What to write instead of a criterion no note passed, when it was read as
+    something its writer did not mean; "" otherwise. A kind, never a value."""
+    if isinstance(asked, Comparison):
+        if not holds_the_other_kind:
+            return ""
+        by_date = isinstance(asked.bound, datetime.datetime)
+        return (f"`{asked.key}` holds numbers: write `{asked.key} {asked.op}` and a number" if by_date
+                else f"`{asked.key}` holds dates: write `{asked.key} {asked.op} YYYY-MM-DD`")
+    key, value = asked
+    needs = "a comparison is `key >= YYYY-MM-DD`, or a number in place of the date"
+    if key_is_unknown and ("<" in key or ">" in key):
+        return f"`{key}` was read as a key: {needs}"
+    return f"`{value}` was read as a value: {needs}" if value[0] in "<>" else ""
 
 
 def parse_order(text: str) -> tuple[str, bool]:
@@ -288,22 +318,24 @@ def parse_order(text: str) -> tuple[str, bool]:
 
 
 def in_order(notes: Mapping[str, _Note], key: str, descending: bool = False) -> dict[str, Any]:
-    """Each note's path and the value that places it, as it was written, in the
-    order of `key`'s values; then the notes with none to compare, by path, and
-    None. The values are dates or numbers, whichever are more: neither orders against the other."""
+    """Each note's path and what places it, in the order of `key`'s values; then
+    the notes with none to compare, by path, and None. The values are dates or
+    numbers, whichever more notes give: neither orders against the other."""
     dates = {rel: note.dates[key] for rel, note in notes.items() if key in note.dates}
     numbers = {rel: note.numbers[key] for rel, note in notes.items() if key in note.numbers}
-    by_date = sum(map(len, dates.values())) >= sum(map(len, numbers.values()))
-    values: Mapping[str, tuple[Any, ...]] = dates if by_date else numbers
+    values: Mapping[str, tuple[Any, ...]] = dates if len(dates) >= len(numbers) else numbers
     end = max if descending else min
     placed = {rel: end(of_note) for rel, of_note in values.items()}
     by_value = sorted(sorted(placed), key=placed.__getitem__, reverse=descending)  # stable: ties stay by path
-    shown = {rel: _written(notes[rel], key, _as_date if by_date else _as_number, placed[rel]) for rel in by_value}
-    return shown | dict.fromkeys(sorted(notes.keys() - placed.keys()))
+    return {rel: placed[rel] for rel in by_value} | dict.fromkeys(sorted(notes.keys() - placed.keys()))
 
 
-def _written(note: _Note, key: str, read: Callable[[Any], Any], placed: Any) -> Any:
-    """The first of the property's values that reads as `placed`; a date in ISO, which JSON has no type for."""
+def written(note: _Note, key: str, placed: Any) -> Any:
+    """The property's value that reads as `placed`, as YAML gives it; a date in
+    ISO, which JSON has no type for."""
+    if placed is None:
+        return None
+    read = _as_date if isinstance(placed, datetime.datetime) else _as_number
     given = next(v for k, v in (note.props or {}).items() if str(k).casefold() == key)
     value = next(v for v in (given if isinstance(given, list) else [given]) if read(v) == placed)
     return value.isoformat() if isinstance(value, datetime.date) else value

@@ -371,3 +371,39 @@ def test_the_order_is_taken_before_the_status_and_the_date_narrow_it(engine, dat
     changed = engine.files(order="due", folder="dated", status="changed")
     assert paths(changed) == ["dated/00.md"] and changed["files"][0]["value"] == "2030-01-01" and changed["total"] == 1
     assert changed["scope"]["order_missing"] == 11  # as `prop_docs`, of the folder
+
+
+def test_a_comparison_read_as_something_else_says_so(engine, root):
+    """Two natural mistakes gave an empty reply and no word of why (the arbiter, on a real vault, 2026-12-23)."""
+    for rel, block in (("a", "last modified: 2025-03-01\nn: 3"), ("b", "last modified: 2025-04-01\nn: 2026-01-01"),
+                       ("c", "last modified: 7\nn: 4\nonly: 2026-01-01")):
+        write(root, f"due/{rel}.md", block, "An invoice.")
+    hints = lambda *prop, **scope: engine.files(prop=list(prop), **scope)["scope"].get("prop_hints")
+    assert hints("Last Modified >= 2025") == ["`last modified` holds dates: write `last modified >= YYYY-MM-DD`"]
+    assert hints("n < 2026-01-01") == ["`n` holds numbers: write `n <` and a number"]
+    needs = "a comparison is `key >= YYYY-MM-DD`, or a number in place of the date"
+    assert hints("last modified >= 24/10/2025 14:12") == [f"`last modified >= 24/10/2025 14` was read as a key: {needs}"]
+    assert hints("last modified: >= 2025-01-01") == [f"`>= 2025-01-01` was read as a value: {needs}"]
+    assert hints("n: <5", "last modified > 9") == [
+        f"`<5` was read as a value: {needs}", "`last modified` holds dates: write `last modified > YYYY-MM-DD`"]
+    for told in (engine.search("invoice", prop=["last modified >= 2025"]), core.silica_files(prop=["last modified >= 2025"])):
+        assert len(told["scope"]["prop_hints"]) == 1
+    # nothing to say: it passes a note, the key holds the kind asked for, no note carries it, or it lies outside
+    for prop in ("last modified > 6", "last modified > 2030-01-01", "duo > 3", "last modified: 2020-01-01"):
+        assert hints(prop) is None, prop
+    assert hints("only > 5") == ["`only` holds dates: write `only > YYYY-MM-DD`"]
+    assert hints("only > 5", within=["due/a.md", "due/b.md"]) is None
+
+
+def test_the_kind_of_an_order_is_the_one_most_of_the_notes_give(engine, root):
+    write(root, "due/a.md", "n: [" + ", ".join(map(str, range(100))) + "]", "One note with a hundred numbers.")
+    for rel in "bc":
+        write(root, f"due/{rel}.md", "n: 2026-01-01", "A note with a date.")
+    assert [p[4] for p in paths(engine.files(folder="due", order="n"))] == ["b", "c", "a"]
+
+
+def test_only_the_rows_of_the_page_are_written_out(engine, dated, monkeypatch):
+    written, write_out = [], properties.written
+    monkeypatch.setattr(properties, "written", lambda *a: written.append(a) or write_out(*a))
+    page = engine.files(folder="dated", order="due", limit=3, cursor="1")
+    assert len(page["files"]) == len(written) == 3 and all(row["value"].startswith("2026-01") for row in page["files"])
