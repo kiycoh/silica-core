@@ -231,8 +231,12 @@ def holds(props: Mapping[Any, Any], key: str, value: str) -> bool | None:
     return not _accepted(key, value).isdisjoint(have) if have else None
 
 
+# Half of a character as an escape: `json.dumps` writes an emoji as two of them.
+_HALF = re.compile(r"\\(?:u|U0000)[dD][89a-fA-F]")
+
+
 def _read_block(full: str | Path) -> dict[Any, Any] | None:
-    """The note's properties, {} when it has none, None when its block is not a mapping."""
+    """The note's properties, {} when it has none, None when its block is not a mapping or `split` refuses it."""
     with open(full, encoding="utf-8", errors="replace") as fh:
         text = fh.read(_HEAD)
         props, raw, _body = split(text)
@@ -240,9 +244,31 @@ def _read_block(full: str | Path) -> dict[Any, Any] | None:
             props, raw, _body = split(text + fh.read())  # the block closes further on, or never does
     try:
         str(props)
-    except ValueError:  # a hexadecimal of over 4,300 digits, which YAML reads and Python does not write
+    except (ValueError, RecursionError):  # a hexadecimal of over 4,300 digits, which YAML reads and Python does not write
         return None
+    if raw is not None and _HALF.search(raw):
+        props = _joined(props, {})
     return {} if raw is None else props
+
+
+def _joined(value: Any, seen: dict[int, Any]) -> Any:
+    """`value` with every character written as two halves whole, and a half alone
+    as U+FFFD: neither is UTF-8, and no reply could hold it. `seen`, by id, for an alias."""
+    if isinstance(value, str):
+        return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if id(value) in seen:
+        return seen[id(value)]
+    if isinstance(value, dict):
+        whole: Any = seen.setdefault(id(value), {})
+        whole.update((_joined(k, seen), _joined(v, seen)) for k, v in value.items())
+    elif isinstance(value, list):
+        whole = seen.setdefault(id(value), [])
+        whole.extend(_joined(element, seen) for element in value)
+    elif isinstance(value, (tuple, set)):  # a key that is a list, a `!!pairs`, a `!!set`
+        whole = type(value)(_joined(element, seen) for element in value)
+    else:
+        return value
+    return whole
 
 
 def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
