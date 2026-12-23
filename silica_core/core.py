@@ -1538,6 +1538,9 @@ _PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g.
 
 T = TypeVar("T")
 _TALLY: tuple[Path, properties.Tally] | None = None  # of this root, once gathered
+_FAILED_AT: float | None = None  # when the last gathering failed, by `_now`
+_GATHER_AGAIN = 60  # seconds after which a search or a listing starts a failed one again
+_now = time.monotonic
 _GATHERING, _TALLYING = threading.Lock(), threading.Lock()  # one gathers at a time; one brings it up to date
 
 
@@ -1545,17 +1548,21 @@ def gather_properties() -> None:
     """Reads the notes' properties for the hint a search carries and for a
     listing, unless they are: over a second on 5,451 notes nobody read yet
     (2026-12-23). The server's start does it and neither waits for it."""
-    global _TALLY
+    global _TALLY, _FAILED_AT
     with _GATHERING:
         root = _root()
         if _TALLY is not None and _TALLY[0] == root:
             return
         walked: list[properties.Walked] = []
         unlisted: dict[str, str] = {}
-        live, _unextracted = _inventory(walked=walked, unlisted=unlisted)
-        tally = properties.Tally()
-        tally.update(_without_refused(live, unlisted), {at[0]: at for at in walked}.get)
-        _TALLY = (root, tally)
+        try:
+            live, _unextracted = _inventory(walked=walked, unlisted=unlisted)
+            tally = properties.Tally()
+            tally.update(_without_refused(live, unlisted), {at[0]: at for at in walked}.get)
+        except Exception:
+            _FAILED_AT = _now()
+            raise
+        _TALLY, _FAILED_AT = (root, tally), None
 
 
 def gather_properties_apart() -> None:
@@ -1572,9 +1579,13 @@ def _from_tally(seen: dict[str, float], folder: str, tell: Callable[[properties.
     """What `tell` makes of the gathered properties, once they are of the notes
     this call walked, `seen`, under `folder`; None while nobody has gathered
     them. The notes changed since are read here, as many as a search refreshes
-    of the index; more are gathered anew apart, and this is None until they are."""
-    global _TALLY
+    of the index; more are gathered anew apart, and this is None until they are.
+    A failure is logged and never the call's: it asked for something else."""
+    global _TALLY, _FAILED_AT
     kept = _TALLY
+    if kept is None and _FAILED_AT is not None and _now() - _FAILED_AT >= _GATHER_AGAIN:
+        _FAILED_AT = None  # one call starts it, not each until it ends
+        gather_properties_apart()
     if kept is None or kept[0] != _root() or not _TALLYING.acquire(blocking=False):
         return None
     try:
@@ -1590,6 +1601,10 @@ def _from_tally(seen: dict[str, float], folder: str, tell: Callable[[properties.
 
         tally.update(seen, where, folder)
         return tell(tally)
+    except Exception:
+        _TALLY, _FAILED_AT = None, _now()  # it may be half brought up to date
+        logging.getLogger(__name__).warning("the notes' properties are not told", exc_info=True)
+        return None
     finally:
         _TALLYING.release()
 

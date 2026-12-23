@@ -158,8 +158,8 @@ with it, and a value changed between two pages can repeat a row or skip one.
 where a note has one, and speaks of the whole folder whatever `prop`, `status`
 or `since` leave in the rows. No listing waits for it: an MCP server gathers it
 in the background as it starts and reads again the notes whose time moved, and a
-listing asked before it is ready, or after more than 50 notes changed at once,
-goes without. So its absence does not say that no note has a property. The
+listing asked before it is ready, or after more than 50 notes changed at once or
+a reading that failed, goes without. So its absence does not say that no note has a property. The
 command line's listing never has it.
 
 ```
@@ -327,22 +327,23 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
 
   ```
   ["type (text, 3 values): 412 notes", "last modified (date 3,629, text 362): 3,991 notes",
-   "people (link): 40 notes", "narrow with prop=[\"key: value\", \"last modified >= 2026-12-23\"]; in order: silica_files(prop=[...], order=\"last modified\"); 4 more keys in silica_files()"]
+   "people (link): 40 notes", "narrow with prop=[\"key: value\", \"last modified >= 2026-12-23\"]; in order: silica_files(prop=[...], order=\"last modified\"); more keys in silica_files()"]
   ```
 
   At most 6 keys and 600 characters as JSON; the last line names the calls, by a
-  key that is mostly dates or numbers when one is named, and counts the keys left
-  out. An MCP server gathers them in the background as it starts, after the
-  vectors it has are loaded, and no search waits: one that meets the gathering is
-  slower, by about 0.2 s on 5,451 notes, once in a process. A search then reads the
+  key that is mostly dates or numbers when one is named, and says which listing
+  has more keys, of the folder when one is asked. An MCP server gathers them in
+  the background as it starts, after the vectors it has are loaded, and no search
+  waits: one that meets the gathering is slower, by about 0.2 s on 5,451 notes, once in a process. A search then reads the
   notes whose time moved since, up to the 50 it refreshes of the index. An edit
   that leaves a note's time as it was is not seen, as the index does not see it.
 
   Its absence does not say that the notes have no properties. It is absent while
   the server gathers them, at its start and again after more than 50 notes
-  changed at once; while another search brings them up to date; when no key is
-  worth naming; under `prop`; outside a server, as in the command line and
-  `Engine.search`. The `properties` of a listing come from the same gathering.
+  changed at once; when reading them failed, which the server logs and a search
+  or a listing starts again after a minute; while another search brings them up
+  to date; when no key is worth naming; under `prop`; outside a server, as in the
+  command line and `Engine.search`. The `properties` of a listing come from the same gathering.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and

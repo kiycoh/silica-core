@@ -721,7 +721,7 @@ class Tally:
 
     def hint(self, folder: str) -> list[str]:
         """The keys worth asking by under `folder`, each with its kind and how many notes carry it and no value; then the
-        calls that ask, and how many keys were left out. [] when no key is worth it."""
+        calls that ask, and where the other keys are. [] when no key is worth it."""
         folder = folder.strip("/").lower()  # as `in_folder` has it, which is what narrows a search
         named = [name for name in self._folders if name.lower() == folder] if folder else [""]
         if len(named) != 1:  # none, or two that differ in case, which a search takes together
@@ -732,7 +732,7 @@ class Tally:
         for rel, note in beside:
             gathered.count(rel, note, _each_key(note), 1)
         if gathered.hint is None:
-            gathered.hint = _hint(gathered.keys)
+            gathered.hint = _hint(gathered.keys, named[0])
         hint = gathered.hint
         for rel, note in beside:
             gathered.count(rel, note, _each_key(note), -1)
@@ -744,7 +744,7 @@ def _most(kinds: Counter[str]) -> str:
     return next((kind for kind in ("date", "number", "link") if kinds[kind] * 2 > kinds.total()), "")
 
 
-def _hint(keys: Mapping[str, _Key]) -> list[str]:
+def _hint(keys: Mapping[str, _Key], folder: str) -> list[str]:
     named = []
     for name, key in sorted(keys.items(), key=lambda item: (-item[1].notes, item[0])):
         if key.notes < _HINT_NOTES:
@@ -764,13 +764,13 @@ def _hint(keys: Mapping[str, _Key]) -> list[str]:
         short = name if len(name) <= _LONG else name[:_LONG - 1] + "…"
         named.append((name, key, f"{short} ({said}): {key.notes:,} notes"))
     for most in range(min(_HINT_KEYS, len(named)), 0, -1):
-        lines = [line for _, _, line in named[:most]] + [_calls(named[:most], len(keys) - most)]
+        lines = [line for _, _, line in named[:most]] + [_calls(named[:most], len(keys) > most, folder)]
         if len(json.dumps(lines, ensure_ascii=False)) <= _HINT_SIZE:
             return lines
     return []
 
 
-def _calls(named: list[tuple[str, _Key, str]], left_out: int) -> str:
+def _calls(named: list[tuple[str, _Key, str]], more_keys: bool, folder: str) -> str:
     """How to ask, by a key of these that is a date or a number when there is one."""
     ask, order = '"key: value"', ""
     for name, key, _ in named:
@@ -779,5 +779,6 @@ def _calls(named: list[tuple[str, _Key, str]], left_out: int) -> str:
             ask += f', "{name} >= {"2026-12-23" if by_date else 10}"'
             order = f'; in order: silica_files(prop=[...], order="{name}")'
             break
-    more = f"; {left_out} more key{'s' * (left_out > 1)} in silica_files()" if left_out else ""
+    inside = f"folder={json.dumps(folder, ensure_ascii=False)}" if folder else ""
+    more = f"; more keys in silica_files({inside})" if more_keys else ""  # and not how many: a listing cuts them too
     return f"narrow with prop=[{ask}]{order}{more}"

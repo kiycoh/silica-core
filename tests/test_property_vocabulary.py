@@ -236,6 +236,24 @@ def test_two_folders_that_differ_in_case_are_listed_apart(vault):
     assert key(core.silica_files(folder="In")["properties"], "type")["values"] == [["One", 1]]
 
 
+def test_a_folders_listing_reads_no_note_of_a_folder_whose_name_begins_the_same(vault, monkeypatch):
+    engine = vault({"In/a.md": "type: One"} | {f"Inner/{at}.md": "type: Two" for at in range(3)})
+    core.gather_properties()
+    monkeypatch.setattr(core, "STALE_BUDGET", 2)
+    assert core.silica_files(folder="In")["properties"] == engine.vocabulary(folder="In")
+
+
+def test_a_time_set_back_after_a_folders_listing_is_seen(vault):
+    engine = vault({"x/a.md": "type: One", "b.md": "type: Two"})
+    note = engine.root / "x" / "a.md"
+    os.utime(note, (1e9, 1e9))
+    core.gather_properties()
+    for value, at, folder in (("Three", 1.1e9, "x"), ("Later", 1e9, "")):
+        note.write_text(f"---\ntype: {value}\n---\n")
+        os.utime(note, (at, at))
+        assert core.silica_files(folder=folder)["properties"] == engine.vocabulary(folder=folder), value
+
+
 def test_the_vocabulary_says_nothing_of_a_note_outside_the_list(vault):
     engine = vault({"in/a.md": 'type: Task\npeople: "[[Mario]]"', "in/b.md": "type: Task",
                     "out/Mario.md": 'type: Secret\nhidden: "[[Anna]]"\nstatus: closed', "out/broken.md": "a: [b"})
