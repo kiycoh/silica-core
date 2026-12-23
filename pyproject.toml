@@ -55,7 +55,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "mypy>=1.10", "import-linter>=2.0", "ruff>=0.16"]
 connect = ["websockets>=16.0"]
-mcp = ["mcp>=1.0,<2"]
+# 1.22: before it the server does not start with the pydantic of today, or a cancelled call ends it whatever is done here.
+mcp = ["mcp>=1.22,<2"]
 # The dense leg without an endpoint: a static model2vec model (~30 MB, no torch,
 # no ONNX) and numpy for the dot products. `SILICA_EMBEDDING_MODEL=model2vec/<id>`.
 # The last three load the word table of codewords.py; model2vec brings them too.
