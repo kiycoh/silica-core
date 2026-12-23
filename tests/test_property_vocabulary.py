@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -9,6 +10,11 @@ import silica_core.core as core
 from silica_core import Engine, properties
 from tests.test_engine import _restore_engine_state  # noqa: F401  (an autouse fixture)
 from tests.test_search_by_property import write
+
+
+@pytest.fixture(autouse=True)
+def nothing_gathered(monkeypatch):
+    monkeypatch.setattr(core, "_TALLY", None)
 
 
 @pytest.fixture
@@ -163,6 +169,7 @@ def test_a_vault_that_did_not_change_is_told_again_without_reading_its_values(va
 
 def test_the_first_page_of_a_listing_says_which_properties_there_are(vault, monkeypatch):
     engine = vault({"a.md": "type: Task", "b.md": "type: Person", "x/c.md": "due: 2026-01-01", "bare/d.md": ""})
+    core.gather_properties()  # as a server does when it starts
     told, plain = core.silica_files(limit=2), engine.files(limit=2)
     assert told.pop("properties") == engine.vocabulary() and told == plain and "properties" not in plain
     assert "properties" not in core.silica_files(limit=2, cursor="2") and "properties" not in core.silica_files(folder="no")
@@ -173,14 +180,60 @@ def test_the_first_page_of_a_listing_says_which_properties_there_are(vault, monk
         assert core.silica_files(**scope)["properties"] == engine.vocabulary(), scope
 
 
-def test_a_listing_walks_once_and_reads_a_note_once(vault, monkeypatch):
-    vault({"a.md": "type: Task", "b.md": "type: Person"})
-    (core._root() / "new.md").write_text("---\ntype: Task\n---\n")  # written now: read again at every call, and once in each
+def test_a_listing_walks_once_and_reads_only_the_notes_that_changed(vault, monkeypatch):
+    engine = vault({"a.md": "type: Task", "b.md": "type: Person", "x/c.md": "type: Person"})
+    core.gather_properties()
     walks, reads, walk, read = [], [], core._walk, properties._read_block
     monkeypatch.setattr(core, "_walk", lambda *a: walks.append(a) or walk(*a))
     monkeypatch.setattr(properties, "_read_block", lambda full: reads.append(str(full)) or read(full))
-    assert core.silica_files(prop=["type: task"])["properties"]["notes"] == 3
-    assert len(walks) == 1 and sorted(r.rsplit("/", 1)[1] for r in reads) == ["a.md", "b.md", "new.md"]
+    assert core.silica_files()["properties"]["notes"] == 3 and len(walks) == 1 and reads == []
+    write(engine.root, "new.md", "type: Task", "An invoice.")
+    assert key(core.silica_files()["properties"], "type")["values"] == [["Person", 2], ["Task", 2]]
+    assert [r.rsplit("/", 1)[1] for r in reads] == ["new.md"]
+
+
+def test_a_listing_without_the_keys_at_hand_does_not_wait_for_them(vault, monkeypatch):
+    engine = vault({"a.md": "type: Task", "b.md": "type: Person"})
+    with monkeypatch.context() as patched:
+        patched.setattr(properties, "_read_block", lambda full: pytest.fail("read for a listing that asked for no property"))
+        assert core.silica_files() == engine.files()
+    core.gather_properties()
+    assert "properties" in core.silica_files()
+    monkeypatch.setattr(core, "STALE_BUDGET", 1)
+    monkeypatch.setattr(core, "gather_properties_apart", lambda: None)
+    for rel in ("c.md", "d.md"):
+        write(engine.root, rel, "type: Task", "An invoice.")
+    assert core.silica_files() == engine.files()
+
+
+def test_what_is_kept_up_note_by_note_is_the_vocabulary_of_the_notes(vault):
+    """A listing's, after edits seen by a search, by a listing, and by a listing of one folder."""
+    engine = vault({f"{at % 3}/n{at}.md": f"type: T{at % 4}\nTitle: note {at}\nsee: ['[[n{at + 1}]]', '[[n{at + 9}]]']\ndue: 2026-01-{at + 1:02}\nn: [{at}, x]"
+                    for at in range(24)} | {"0.md": "type: own", "odd.md": "a: [b"})
+    core.gather_properties()
+
+    def agree():
+        for folder in ("", "0", "1", "2"):
+            assert core.silica_files(folder=folder)["properties"] == engine.vocabulary(folder=folder), folder
+    agree()
+    steps = [("0/n0.md", "type: t1\nTITLE: Note 3\ndue: soon"), ("1/n1.md", ""), ("1/n4.md", "see: ['[[n1]]', '[[N1]]', n1]\ndue: 1999-01-01"),
+             ("2/new.md", "type: [T1, T2]\nmeta: {a: 1}"), ("odd.md", "a: b"), ("2/n2.md", None), ("0/n3.md", "type: T9"), ("0/n3.md", None)]
+    for at, (rel, block) in enumerate(steps):
+        if block is None:
+            (engine.root / rel).unlink()
+        else:
+            write(engine.root, rel, block, "An invoice.")
+            os.utime(engine.root / rel, (1e9 + at, 1e9 + at))
+        [lambda: core.silica_search("invoice"), core.silica_files, lambda: core.silica_files(folder=rel.split("/")[0])][at % 3]()
+        agree()
+
+
+def test_two_folders_that_differ_in_case_are_listed_apart(vault):
+    engine = vault({"In/a.md": "type: One", "in/b.md": "type: Two"})
+    if len(list(engine.root.iterdir())) < 2:
+        pytest.skip("this disk does not tell case")
+    core.gather_properties()
+    assert key(core.silica_files(folder="In")["properties"], "type")["values"] == [["One", 1]]
 
 
 def test_the_vocabulary_says_nothing_of_a_note_outside_the_list(vault):

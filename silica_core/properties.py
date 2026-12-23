@@ -91,8 +91,9 @@ class _Note:
 _NOTHING: frozenset[str] = frozenset()
 _NO_READINGS: _Readings = ((), ())
 
-# By absolute path. shortcut: nothing leaves it, 2.3 KB a note with four properties
-# (2026-12-13); reopen at a process that serves 100k notes over its life, 230 MB.
+# By absolute path. shortcut: nothing leaves it, 0.7 KB a note with four properties
+# (2026-12-23), and more for each key asked; reopen at a process that serves 100k
+# notes over its life.
 _MEMO: dict[str, _Note] = {}
 # A note this young is read again: two writes inside one tick of the disk's
 # clock, 2 s on exFAT, leave one time, and `open` and `shut` are one size.
@@ -403,18 +404,70 @@ class _Key:
     def __init__(self) -> None:
         self.notes = 0
         self.kinds: Counter[str] = Counter()  # of values, a list being each of its elements
-        self.values: Counter[str] = Counter()  # casefolded, as a criterion compares them -> notes
-        self.spelled: Counter[str] = Counter()  # as written -> notes
+        self.spelled: Counter[str] = Counter()  # values as written -> notes, a note giving one spelling of each
+        self.links: Counter[str] = Counter()  # the names its links have, casefolded -> notes
         self.dates: dict[str, tuple[Any, ...]] = {}  # by the note's path
         self.numbers: dict[str, tuple[Any, ...]] = {}
-        self.links: set[str] = set()  # the names its links have, casefolded
 
-    def spelling(self) -> dict[str, str]:
-        """Each value as most notes write it."""
-        out: dict[str, str] = {}
-        for text, _count in _commonest(self.spelled):
-            out.setdefault(text.casefold(), text)
+    def values(self) -> dict[str, tuple[str, int]]:
+        """Each value, casefolded as a criterion compares it -> as most notes write it, and in how many notes."""
+        out: dict[str, tuple[str, int]] = {}
+        for text, count in _commonest(self.spelled):
+            fold = text.casefold()
+            spelling, notes = out.get(fold, (text, 0))
+            out[fold] = spelling, notes + count
         return out
+
+
+class _Gathered:
+    """What some notes say, counted in and out a note at a time. `links_reach`
+    when the notes the links name are among them: then `to` can be told."""
+
+    def __init__(self, links_reach: bool) -> None:
+        self.links_reach = links_reach
+        self.keys: dict[str, _Key] = {}
+        self.types: dict[str, tuple[str, ...]] = {}  # by path, the values of `type`, casefolded
+        self.notes = self.with_properties = self.unreadable = 0
+        self.told: dict[str, Any] | None = None  # the vocabulary and the hint, until a note changes
+        self.hint: list[str] | None = None
+
+    def count(self, rel: str, note: _Note, said: Iterable[tuple[str, list[tuple[str, str, Any]]]], by: int) -> None:
+        """One note in (`by` 1) or out (-1)."""
+        self.told = self.hint = None
+        self.notes += by
+        self.unreadable += by * (note.props is None)
+        any_key = False
+        for name, values in said:
+            any_key = True
+            key = self.keys.setdefault(name, _Key())
+            key.notes += by
+            shown: dict[str, str] = {}
+            for _, text, _ in values:
+                if text:
+                    shown.setdefault(text.casefold(), text)
+            _add(key.kinds, Counter(kind for kind, _, _ in values), by)
+            _add(key.spelled, dict.fromkeys(shown.values(), 1), by)
+            if self.links_reach:
+                _add(key.links, dict.fromkeys((text.casefold() for kind, text, _ in values if kind == "link"), 1), by)
+                if name == "type":
+                    self.types[rel] = tuple(shown)
+            for kind, readings in (("date", key.dates), ("number", key.numbers)):
+                if of_kind := tuple(reading for of, _, reading in values if of == kind):
+                    readings[rel] = of_kind
+                if by < 0:
+                    readings.pop(rel, None)
+            if not key.notes:
+                del self.keys[name]
+        self.with_properties += by * any_key
+        if by < 0:
+            self.types.pop(rel, None)
+
+
+def _add(counts: Counter[str], of_note: Mapping[str, int], by: int) -> None:
+    for what, times in of_note.items():
+        counts[what] += by * times
+        if not counts[what]:
+            del counts[what]
 
 
 def _commonest(counts: Counter[str]) -> list[tuple[str, int]]:
@@ -449,33 +502,11 @@ def _each_key(note: _Note, only: Container[str] | None = None) -> Iterable[tuple
             yield name, said
 
 
-def _gathered(notes: Mapping[str, _Note], only: Container[str] | None = None) -> tuple[dict[str, _Key], dict[str, set[str]]]:
-    """What is said under each key, and what a link may name (a note's name, or
-    its path as `[[a/b]]` without quotes is read) -> the types of those notes."""
-    keys: dict[str, _Key] = {}
-    types: dict[str, set[str]] = {}
+def _gathered(notes: Mapping[str, _Note], links_reach: bool, only: Container[str] | None = None) -> _Gathered:
+    gathered = _Gathered(links_reach)
     for rel, note in notes.items():
-        for name, said in _each_key(note, only):
-            key = keys.setdefault(name, _Key())
-            key.notes += 1
-            shown: dict[str, str] = {}
-            for kind, text, _ in said:
-                key.kinds[kind] += 1
-                if text:
-                    shown.setdefault(text.casefold(), text)
-                if kind == "link":
-                    key.links.add(text.casefold())
-            key.values.update(shown.keys())
-            key.spelled.update(shown.values())
-            if days := tuple(reading for kind, _, reading in said if kind == "date"):
-                key.dates[rel] = days
-            if amounts := tuple(reading for kind, _, reading in said if kind == "number"):
-                key.numbers[rel] = amounts
-            if name == "type":
-                path = rel[:-3].casefold()
-                for target in {path, path.rpartition("/")[2]}:
-                    types.setdefault(target, set()).update(shown)
-    return keys, types
+        gathered.count(rel, note, _each_key(note, only), 1)
+    return gathered
 
 
 def _kind(kinds: Mapping[str, int]) -> str:
@@ -497,18 +528,19 @@ def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -
         entry["min"], entry["max"] = (written(notes[rel], name, reading) for reading, rel in (min(readings), max(readings)))
     if kind in ("date", "number"):
         return entry
-    if len(key.values) > _VALUES:
-        return {**entry, "distinct": len(key.values)}
-    spelling = key.spelling()
-    return {**entry, "values": [[spelling[value], count] for value, count in _commonest(key.values)], "more": 0}
+    values = key.values()
+    if len(values) > _VALUES:
+        return {**entry, "distinct": len(values)}
+    by_count = sorted(values.items(), key=lambda item: (-item[1][1], item[0]))
+    return {**entry, "values": [[spelling, count] for _, (spelling, count) in by_count], "more": 0}
 
 
-def _reached(key: _Key, types: Mapping[str, set[str]], spelling: Mapping[str, str]) -> Counter[str]:
+def _reached(key: _Key, types: Mapping[str, set[str]], spelling: Mapping[str, tuple[str, int]]) -> Counter[str]:
     """How many of a key's links reach a note of each type, "" for no note or no type;
     none when links are not most of its values. A name several notes have counts under each of their types."""
     if key.kinds["link"] * 2 <= key.kinds.total():
         return Counter()
-    return Counter(spelling.get(kind, "") for name in key.links for kind in types.get(name) or ("",))
+    return Counter(spelling[kind][0] if kind else "" for name in key.links for kind in types.get(name) or ("",))
 
 
 def _narrowed(entry: Mapping[str, Any], values: int, cut: list[str]) -> dict[str, Any]:
@@ -542,28 +574,31 @@ def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str
     if kept is not None and kept[1] == links_reach and kept[0].keys() == notes.keys() \
             and all(note is kept[0][rel] for rel, note in notes.items()):
         return copy.deepcopy(kept[2])
-    told = _vocabulary(notes, links_reach)
+    told = _vocabulary(_gathered(notes, links_reach), notes)
     _TOLD = (notes, links_reach, told)
     return copy.deepcopy(told)
 
 
 def values_of(notes: Mapping[str, _Note], keys: Container[str]) -> list[dict[str, Any]]:
     """The vocabulary's entries of `keys`, for the criteria that found nothing under them."""
-    return _vocabulary(notes, links_reach=False, only=keys)["keys"]
+    return _vocabulary(_gathered(notes, links_reach=False, only=keys), notes)["keys"]
 
 
-def _vocabulary(notes: Mapping[str, _Note], links_reach: bool, only: Container[str] | None = None) -> dict[str, Any]:
+def _vocabulary(gathered: _Gathered, notes: Mapping[str, _Note]) -> dict[str, Any]:
     """The keys the notes carry, those more notes carry first, each with its
     kind and its values or its range. Over its size the long texts are cut,
     then the values, then the keys, and each cut is counted: every key has one
-    value before the first keys have more. `links_reach` looks the links' names up among `notes`."""
-    gathered, types = _gathered(notes, only)
-    type_names = gathered["type"].spelling() if "type" in gathered else {}
-    keys = sorted(gathered.items(), key=lambda item: (-item[1].notes, item[0]))
-    entries = [_entry(name, key, notes, _reached(key, types, type_names) if links_reach else Counter())
+    value before the first keys have more. `notes` are those gathered, or more."""
+    types: dict[str, set[str]] = {}  # what a link may name, a note's name or its path as `[[a/b]]` without quotes is read
+    for rel, of_note in gathered.types.items():
+        path = rel[:-3].casefold()
+        for target in {path, path.rpartition("/")[2]}:
+            types.setdefault(target, set()).update(of_note)
+    type_names = gathered.keys["type"].values() if types else {}
+    keys = sorted(gathered.keys.items(), key=lambda item: (-item[1].notes, item[0]))
+    entries = [_entry(name, key, notes, _reached(key, types, type_names) if gathered.links_reach else Counter())
                for name, key in keys[:_KEYS]]
-    counts = {"notes": len(notes), "with_properties": sum(any(True for _ in _each_key(note)) for note in notes.values()),
-            "unreadable": sum(note.props is None for note in notes.values())}
+    counts = {"notes": gathered.notes, "with_properties": gathered.with_properties, "unreadable": gathered.unreadable}
 
     def showing(values: list[int]) -> dict[str, Any]:
         """The first keys, one for each of `values`: how many each shows."""
@@ -595,31 +630,41 @@ _WRITABLE = re.compile(r"\w[\w .-]*")
 
 
 class Tally:
-    """How many notes say what under each key, for every folder, kept up to
-    date a note at a time: gathering 5,451 notes anew is 0.2 s, and a search
-    carries the hint made of this."""
+    """What the notes say, for every folder, kept up to date a note at a time:
+    a search and a listing carry what is made of it, and gathering 5,451 notes
+    anew is 0.3 s. shortcut: 6 MB for them beside `_MEMO`; reopen at a server of 100k notes."""
 
     def __init__(self) -> None:
-        self.seen: dict[str, float] = {}  # the walk it is of: path -> mtime
-        self.unsettled: set[str] = set()  # notes too young to be known by their time
+        self._seen: dict[str, float] = {}  # the last whole walk, to know at once that nothing moved
+        self._times: dict[str, float] = {}  # by note
+        self._unsettled: set[str] = set()  # notes too young to be known by their time
         self._closed: set[str] = set()  # notes that could not be opened: their permission may come back and move no time
         self._notes: dict[str, _Note] = {}
-        self._folders: dict[str, dict[str, _Key]] = {}
+        self._folders: dict[str, _Gathered] = {}
 
-    def changed(self, seen: Mapping[str, float]) -> set[str]:
-        """The notes to read before this is of the walk `seen`, those that could not be opened apart."""
-        moved = {rel for rel, _ in seen.items() ^ self.seen.items() if rel.lower().endswith(".md")} if seen != self.seen else set()
-        return moved | self.unsettled
+    def changed(self, seen: Mapping[str, float], folder: str = "") -> set[str]:
+        """The notes to read before this is of the walk `seen`, path -> mtime, of the root or of one folder; those that
+        could not be opened apart."""
+        inside = folder and folder + "/"
+        young = {rel for rel in self._unsettled if rel.startswith(inside)}
+        if not folder and seen == self._seen:
+            return young
+        return young | {rel for rel, mtime in seen.items() if self._times.get(rel) != mtime and rel.lower().endswith(".md")} \
+            | {rel for rel in self._times if rel not in seen and rel.startswith(inside)}
 
-    def update(self, seen: dict[str, float], where: Callable[[str], Walked | None]) -> None:
+    def update(self, seen: dict[str, float], where: Callable[[str], Walked | None], folder: str = "") -> None:
         """Brings this to the walk `seen`; `where` gives a note's place and stat, None when it has none now."""
-        for rel in self.changed(seen) | self._closed:
+        inside = folder and folder + "/"
+        moved = self.changed(seen, folder)
+        for rel in moved | {rel for rel in self._closed if rel.startswith(inside)}:
             if (old := self._notes.pop(rel, None)) is not None:
                 self._count(rel, old, -1)
-            self.unsettled.discard(rel)
+            self._times.pop(rel, None)
+            self._unsettled.discard(rel)
             self._closed.discard(rel)
             if rel not in seen:
                 continue
+            self._times[rel] = seen[rel]
             if (at := where(rel)) is None:
                 self._closed.add(rel)
                 continue
@@ -627,41 +672,45 @@ class Tally:
                 self._notes[rel] = note
                 self._count(rel, note, 1)
                 if _MEMO.get(os.fspath(at[1])) is not note:
-                    (self.unsettled if note.mtime_ns else self._closed).add(rel)
-        self.seen = seen
+                    (self._unsettled if note.mtime_ns else self._closed).add(rel)
+        if not folder:
+            self._seen = seen
+        elif moved:
+            self._seen = {}  # a time may have gone back to what the last whole walk saw
 
     def _count(self, rel: str, note: _Note, by: int) -> None:
         said = list(_each_key(note))
-        for folder in accumulate(rel.lower().split("/")[:-1], "{}/{}".format, initial=""):
-            _add(self._folders.setdefault(folder.lstrip("/"), {}), said, by)
+        for folder in accumulate(rel.split("/")[:-1], "{}/{}".format, initial=""):
+            folder = folder.lstrip("/")
+            self._folders.setdefault(folder, _Gathered(links_reach=not folder)).count(rel, note, said, by)
+
+    def vocabulary(self, folder: str) -> dict[str, Any]:
+        """As `vocabulary` tells it of the notes under `folder`; {} when none has a property."""
+        gathered = self._folders.get(folder)
+        if gathered is None or not gathered.with_properties:
+            return {}
+        if gathered.told is None:
+            gathered.told = _vocabulary(gathered, self._notes)
+        return copy.deepcopy(gathered.told)
 
     def hint(self, folder: str) -> list[str]:
         """The keys worth asking by under `folder`, each with its kind and how many notes carry it and no value; then the
         calls that ask, and how many keys were left out. [] when no key is worth it."""
-        folder = folder.strip("/").lower()
-        keys = self._folders.get(folder, {})
-        # `prop` counts a folder's own note, `Rossi.md` beside `Rossi/`, as in it
-        beside = [said for rel, note in self._notes.items() if rel.lower() == folder + ".md" for said in _each_key(note)] if folder else []
-        _add(keys, beside, 1)
-        try:
-            return _hint(keys)
-        finally:
-            _add(keys, beside, -1)
-
-
-def _add(keys: dict[str, _Key], said: Iterable[tuple[str, list[tuple[str, str, Any]]]], by: int) -> None:
-    """Counts one note in (`by` 1) or out (-1), of what `_hint` tells."""
-    for name, values in said:
-        key = keys.setdefault(name, _Key())
-        key.notes += by
-        for counts, of_note in ((key.kinds, Counter(kind for kind, _, _ in values)),
-                                (key.values, {text.casefold(): 1 for _, text, _ in values if text})):
-            for what, times in of_note.items():
-                counts[what] += by * times
-                if not counts[what]:
-                    del counts[what]
-        if not key.notes:
-            del keys[name]
+        folder = folder.strip("/").lower()  # as `in_folder` has it, which is what narrows a search
+        named = [name for name in self._folders if name.lower() == folder] if folder else [""]
+        if len(named) != 1:  # none, or two that differ in case, which a search takes together
+            return []
+        gathered = self._folders[named[0]]
+        # and a folder's own note, `Rossi.md` beside `Rossi/`, is in it
+        beside = [(rel, note) for rel, note in self._notes.items() if rel.lower() == folder + ".md"] if folder else []
+        for rel, note in beside:
+            gathered.count(rel, note, _each_key(note), 1)
+        if gathered.hint is None:
+            gathered.hint = _hint(gathered.keys)
+        hint = gathered.hint
+        for rel, note in beside:
+            gathered.count(rel, note, _each_key(note), -1)
+        return list(hint)
 
 
 def _most(kinds: Counter[str]) -> str:
@@ -672,12 +721,19 @@ def _most(kinds: Counter[str]) -> str:
 def _hint(keys: Mapping[str, _Key]) -> list[str]:
     named = []
     for name, key in sorted(keys.items(), key=lambda item: (-item[1].notes, item[0])):
+        if key.notes < _HINT_NOTES:
+            break
         kind = _kind(key.kinds)
         if kind == "mixed" and not _most(key.kinds):
             kind = "text"
-        if key.notes < _HINT_NOTES or (kind == "text" and not 0 < len(key.values) <= _HINT_VALUES):
+        values: set[str] = set()
+        for text in key.spelled if kind == "text" else ():
+            values.add(text.casefold())
+            if len(values) > _HINT_VALUES:  # a `title`: no need to go through all of them
+                break
+        if kind == "text" and not 0 < len(values) <= _HINT_VALUES:
             continue
-        said = {"text": f"text, {len(key.values)} value{'s' * (len(key.values) > 1)}",
+        said = {"text": f"text, {len(values)} value{'s' * (len(values) > 1)}",
                 "mixed": ", ".join(f"{part} {count:,}" for part, count in _commonest(key.kinds))}.get(kind, kind)
         short = name if len(name) <= _LONG else name[:_LONG - 1] + "…"
         named.append((name, key, f"{short} ({said}): {key.notes:,} notes"))

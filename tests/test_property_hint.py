@@ -12,10 +12,10 @@ import pytest
 from silica_core import core, embeddings, properties
 from silica_core.ui.mcp import configure_retrieval
 from tests.test_engine import _restore_engine_state  # noqa: F401
-from tests.test_property_vocabulary import key, vault as _vault
+from tests.test_property_vocabulary import key, nothing_gathered as _nothing_gathered, vault as _vault
 from tests.test_search_by_property import write
 
-vault = _vault  # the fixture
+vault, nothing_gathered = _vault, _nothing_gathered  # the fixtures
 
 
 # --- the key a criterion named and found nothing under --------------------------
@@ -54,11 +54,6 @@ def test_the_values_told_are_those_of_the_notes_the_search_may_see(vault):
 
 
 # --- the keys there are, in a search that asked for none ------------------------
-
-@pytest.fixture(autouse=True)
-def nothing_gathered(monkeypatch):
-    monkeypatch.setattr(core, "_TALLY", None)
-
 
 def told(**scope) -> list[str] | None:
     """What a search says of the properties, once the server has gathered them."""

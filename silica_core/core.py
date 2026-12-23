@@ -23,7 +23,7 @@ import time
 import zlib
 from collections import Counter, OrderedDict
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterator, NamedTuple, Protocol
+from typing import Annotated, Any, Callable, Iterator, NamedTuple, Protocol, TypeVar
 
 import orjson
 import yaml
@@ -1536,14 +1536,15 @@ _PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g.
          "`silica_files(order=\"due\")` lists them in that order. `scope.prop_unknown` in the reply names the keys no note carries")
 
 
+T = TypeVar("T")
 _TALLY: tuple[Path, properties.Tally] | None = None  # of this root, once gathered
 _GATHERING, _TALLYING = threading.Lock(), threading.Lock()  # one gathers at a time; one brings it up to date
 
 
 def gather_properties() -> None:
-    """Reads the notes' properties for the hint a search carries, unless they
-    are: 0.8 s on 5,451 notes nobody read yet (2026-12-23). The server's start
-    does it and no search waits for it."""
+    """Reads the notes' properties for the hint a search carries and for a
+    listing, unless they are: over a second on 5,451 notes nobody read yet
+    (2026-12-23). The server's start does it and neither waits for it."""
     global _TALLY
     with _GATHERING:
         root = _root()
@@ -1567,29 +1568,28 @@ def _without_refused(live: dict[str, float], unlisted: dict[str, str]) -> dict[s
     return {rel: mtime for rel, mtime in live.items() if rel not in refused} if refused else live
 
 
-def _properties_hint(scope: str, live: dict[str, float], unlisted: dict[str, str]) -> list[str]:
-    """Which properties the notes under `scope` can be asked by, from the walk
-    this search made; [] while nobody has gathered them. The notes changed
-    since are read here, as many as a search refreshes of the index; more are
-    gathered anew apart, and this says nothing until they are."""
+def _from_tally(seen: dict[str, float], folder: str, tell: Callable[[properties.Tally], T]) -> T | None:
+    """What `tell` makes of the gathered properties, once they are of the notes
+    this call walked, `seen`, under `folder`; None while nobody has gathered
+    them. The notes changed since are read here, as many as a search refreshes
+    of the index; more are gathered anew apart, and this is None until they are."""
     global _TALLY
     kept = _TALLY
     if kept is None or kept[0] != _root() or not _TALLYING.acquire(blocking=False):
-        return []
+        return None
     try:
         root, tally = kept
-        seen = _without_refused(live, unlisted)
-        if len(tally.changed(seen)) > STALE_BUDGET:
+        if len(tally.changed(seen, folder)) > STALE_BUDGET:
             _TALLY = None
             gather_properties_apart()
-            return []
+            return None
 
         def where(rel: str) -> properties.Walked | None:
             full = str(root / rel)
             return None if (st := _stat(full)) is None else (rel, full, st)
 
-        tally.update(seen, where)
-        return tally.hint(scope)
+        tally.update(seen, where, folder)
+        return tell(tally)
     finally:
         _TALLYING.release()
 
@@ -1629,7 +1629,7 @@ def silica_files(
     or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files". `properties`, on the
-    first page, names what `prop` and `order` can ask for: the keys the folder's
+    first page once a server has gathered it, names what `prop` and `order` can ask for: the keys the folder's
     notes carry, with their kind and values."""
     return _bad_prop(prop, order) or _run_files(folder, status, limit, cursor, since, prop=prop, order=order, tell_properties=True)
 
@@ -1680,11 +1680,13 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     excluded_dirs = 0
     unlisted: dict[str, str] = {}
     walked = [(rel, full, None if full is None else _stat(full, rel, unlisted)) for rel, full in _walk(base, allowed, unlisted)]
-    tell_properties = tell_properties and not cursor
     notes = properties.read_notes((rel, full, st) for rel, full, st in walked if full is not None and st is not None) \
-        if asked or order_key or tell_properties else {}
+        if asked or order_key else {}
     matched = properties.matching(notes, asked, order_key) if asked or order_key else None
-    told = properties.vocabulary(notes, links_reach=not scope) if tell_properties else {}
+    told = None
+    if tell_properties and not cursor:
+        times = {rel: st.st_mtime for rel, full, st in walked if full is not None and st is not None and rel.lower().endswith(".md")}
+        told = _from_tally(times, scope, lambda tally: tally.vocabulary(scope))
     for rel, full, st in walked:
         if matched is not None and rel not in matched.paths:
             continue
@@ -1778,7 +1780,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         page = [{**e, "value": properties.written(matched.notes[e["path"]], order_key, places[e["path"]])} for e in page]
     truncated = offset + limit < len(entries)
     return {"root": str(root), **({"scope": visible} if matched is not None else {}),
-            **({"properties": told} if told.get("with_properties") else {}),  # before the rows, which can be 200
+            **({"properties": told} if told else {}),  # before the rows, which can be 200
             "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
@@ -2078,7 +2080,8 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = 
         reply["scope"].update(_prop_scope(prop, matched))
         if matched.barren:
             reply["scope"]["prop_values"] = properties.values_of(notes, matched.barren)
-    elif tell_properties and (hint := _properties_hint(scope, live, unlisted)):
+    elif tell_properties and (
+            hint := _from_tally(_without_refused(live, unlisted), "", lambda tally: tally.hint(scope))):
         reply["scope"]["properties"] = hint
     return reply
 

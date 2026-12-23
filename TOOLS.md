@@ -155,7 +155,11 @@ with it, and a value changed between two pages can repeat a row or skip one.
 `properties` says what `prop` and `order` can ask for: the keys the notes under
 `folder` carry. It is on the first page of a listing (no `cursor`) of a folder
 where a note has one, and speaks of the whole folder whatever `prop`, `status`
-or `since` leave in the rows.
+or `since` leave in the rows. No listing waits for it: an MCP server gathers it
+in the background as it starts and reads again the notes whose time moved, and a
+listing asked before it is ready, or after more than 50 notes changed at once,
+goes without. So its absence does not say that no note has a property. The
+command line's listing never has it.
 
 ```
 {"notes": 2170, "with_properties": 1432, "unreadable": 2, "keys": [
@@ -328,16 +332,16 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
   At most 6 keys and 600 characters as JSON; the last line names the calls, by a
   key that is mostly dates or numbers when one is named, and counts the keys left
   out. An MCP server gathers them in the background as it starts, after the
-  vectors it has are loaded, and no search waits: one that meets the gathering is slower, by 0.18 s on 5,451 notes, once
-  in a process. A search then reads the notes whose time moved since, up to the 50 it
-  refreshes of the index. An edit that leaves a note's time as it was is not
-  seen, as the index does not see it.
+  vectors it has are loaded, and no search waits: one that meets the gathering is
+  slower, by about 0.2 s on 5,451 notes, once in a process. A search then reads the
+  notes whose time moved since, up to the 50 it refreshes of the index. An edit
+  that leaves a note's time as it was is not seen, as the index does not see it.
 
   Its absence does not say that the notes have no properties. It is absent while
   the server gathers them, at its start and again after more than 50 notes
   changed at once; while another search brings them up to date; when no key is
   worth naming; under `prop`; outside a server, as in the command line and
-  `Engine.search`. `silica_files()` always says which keys there are.
+  `Engine.search`. The `properties` of a listing come from the same gathering.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and
@@ -736,7 +740,8 @@ one root. `search`, `read` and `files` return the payloads of the tools above;
 every note's frontmatter as it is on disk now, which `prop` on `search` and
 `files` filters on; there what the tools answer `bad_argument` to in `prop` and
 `order` raises `ValueError`. `vocabulary(folder)` gives the `properties` of a
-listing; `files` does not carry it.
+listing, reading every note itself when it has not: 1.3 s for the first of a
+process on 5,451 notes, 0.3 s after an edit. `files` does not carry it.
 `walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
 `failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
 would serve (or None), `document_text(path)` the text the index reads with a
