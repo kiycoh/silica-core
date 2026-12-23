@@ -236,3 +236,16 @@ def test_the_two_tools_take_the_filter_and_never_show_the_list(engine):
         params = TOOLS[name].json_schema()["function"]["parameters"]
         assert params["properties"]["prop"]["type"] == "array" and "within" not in params["properties"]
         assert "prop" not in params.get("required", [])
+
+
+def test_a_notes_values_are_widened_for_the_key_that_is_asked_and_once(root, monkeypatch):
+    """Widening every value of every note took 78 ms of the first read of 5,451 notes, for a filter that asks one key."""
+    write(root, "Twice.md", "Kind: One\nkind: Two\nstatus: x", "An invoice.")
+    engine, widened, widen = Engine(root), [], properties._texts
+    monkeypatch.setattr(properties, "_texts", lambda key, value: widened.append(key) or widen(key, value))
+    engine.properties()
+    assert widened == []
+    assert [row["path"] for row in engine.files(prop=["KIND: one"])["files"]] == ["Twice.md"] and set(widened) == {"kind"}
+    once = len(widened)
+    assert engine.files(prop=["kind: two"])["files"] == [] and engine.files(prop=["none: x"])["files"] == []
+    assert len(widened) == once  # kept with the note, and a key no note has widens nothing

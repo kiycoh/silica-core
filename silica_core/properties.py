@@ -32,12 +32,33 @@ _LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]")
 _TAG_KEYS = frozenset({"tags", "tag"})
 
 
-class _Note(NamedTuple):
-    mtime_ns: int
-    size: int
-    props: dict[Any, Any] | None  # None: the block is there and is not a mapping
-    texts: dict[str, frozenset[str]]  # what `holds` compares, ready: a filter asks every note at every search
+class _Note:
+    """A note as it was read. What a filter compares of a key is made when it
+    is first asked and kept: every note is asked at every search, and of one key or two."""
+    __slots__ = ("mtime_ns", "size", "props", "_given", "_texts")
 
+    def __init__(self, mtime_ns: int, size: int, props: dict[Any, Any] | None) -> None:
+        self.mtime_ns, self.size = mtime_ns, size
+        self.props = props  # None: the block is there and is not a mapping
+        self._given: dict[Any, Any] = props or {}  # by casefolded key, most often the same
+        if any(type(k) is not str or k != k.casefold() for k in self._given):
+            self._given = {}
+            for k, v in (props or {}).items():
+                self._given.setdefault(str(k).casefold(), v)  # `Due` beside `due`: the first is the note's
+        self._texts: dict[str, frozenset[str]] | None = None
+
+    def texts(self, key: str) -> frozenset[str]:
+        """What `holds` compares; none for a key the note has not, or has empty."""
+        if key not in self._given:
+            return _NOTHING
+        if self._texts is None:
+            self._texts = {}
+        if (kept := self._texts.get(key)) is None:
+            kept = self._texts[key] = _texts(key, self._given[key])
+        return kept
+
+
+_NOTHING: frozenset[str] = frozenset()
 
 # By absolute path. shortcut: nothing leaves it, 2.3 KB a note with four properties
 # (2026-12-13); reopen at a process that serves 100k notes over its life, 230 MB.
@@ -135,13 +156,9 @@ def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
             except OSError:
                 # Closed to us, or gone since the walk: said to be unreadable, where `{}` would pass it for a note
                 # with no property. Not kept, because a permission that comes back moves neither time nor size.
-                yield rel, _Note(0, 0, None, {})
+                yield rel, _Note(0, 0, None)
                 continue
-            texts: dict[str, frozenset[str]] = {}
-            for k, v in (props or {}).items():
-                name = str(k).casefold()
-                texts.setdefault(name, _texts(name, v))
-            kept = _Note(st.st_mtime_ns, st.st_size, props, texts)
+            kept = _Note(st.st_mtime_ns, st.st_size, props)
             if abs(time.time_ns() - st.st_mtime_ns) > _SETTLED_NS:
                 _MEMO[key] = kept
         yield rel, kept
@@ -176,7 +193,7 @@ def matching(walked: Iterable[Walked], asked: list[tuple[str, str]]) -> Matched:
     for rel, note in _notes(walked):
         unreadable += note.props is None
         if unknown:
-            unknown -= {key for key in unknown if note.texts.get(key)}
-        if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
+            unknown -= {key for key in unknown if note.texts(key)}
+        if all(not values.isdisjoint(note.texts(key)) for key, values in accepted):
             paths.append(rel)
     return Matched(frozenset(paths), list(dict.fromkeys(key for key, _ in asked if key in unknown)), unreadable)
