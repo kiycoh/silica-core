@@ -51,7 +51,7 @@ exactly one `status`:
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
 Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?, value?}],
-counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs,
+counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs, properties?,
 truncated, next_cursor, index}`.
 
 A PDF with text can still hold a page that is a scan, as a notice of service
@@ -151,6 +151,40 @@ the folder, before `status` and `since`. A key no note carries is in
 `prop_unknown` and is no error. `cursor` counts rows of the ordered list as it
 is at each call: send the same `order`, `prop`, `folder`, `status` and `since`
 with it, and a value changed between two pages can repeat a row or skip one.
+
+`properties` says what `prop` and `order` can ask for: the keys the notes under
+`folder` carry. It is on the first page of a listing (no `cursor`) of a folder
+where a note has one, and speaks of the whole folder whatever `prop`, `status`
+or `since` leave in the rows.
+
+```
+{"notes": 2170, "with_properties": 1432, "unreadable": 2, "keys": [
+  {"key": "type", "kind": "text", "notes": 412, "values": [["Person", 31], ["Company", 12]], "more": 0},
+  {"key": "title", "kind": "text", "notes": 400, "distinct": 398},
+  {"key": "due", "kind": "mixed", "notes": 58, "kinds": {"date": 57, "text": 1}, "distinct": 44},
+  {"key": "start", "kind": "date", "notes": 50, "min": "2026-01-10", "max": "2027-03-01"},
+  {"key": "people", "kind": "link", "notes": 40, "to": {"Person": 13, "": 1}, "values": [["Mario Rossi", 9]], "more": 13}],
+ "more_keys": 6}
+```
+
+- Keys go by the notes that carry them, 40 at most; `more_keys` is how many are
+  left out. An empty value is no value, as in `prop`.
+- `kind` is `date`, `number` or `link` when every value is one, `text` when none
+  is, `mixed` otherwise. `kinds` then counts the values of each, a list being
+  each of its elements; a mapping is counted there and never listed.
+- `values` are texts and count notes, commonest first, for a key with at most 20;
+  above that `distinct` says how many there are. Texts that differ in case are
+  one value, and so are a tag with its `#` and without. A link is given by its
+  name, or by its whole path when it was written without quotes and has a
+  folder. `prop` with the text as shown finds at least the notes counted: more
+  for a tag that others sit under. Dates and numbers give `min` and `max`.
+- `to`, for a key whose values are links in the most part and with no `folder`,
+  counts the links' names by the `type` of the notes so named, `""` for no note
+  or no type. A name of several notes counts under each of their types.
+- At most 4,096 characters as JSON. Over that, first the texts longer than 40
+  characters are cut to 40, a `…` last, and `cut` counts those shown; then the
+  values, down to none, and `more` and `to_more` (types) count them; then the
+  keys. A text that was cut finds nothing in `prop`.
 
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
@@ -669,7 +703,8 @@ one root. `search`, `read` and `files` return the payloads of the tools above;
 `properties(folder)` gives `{props: {path: {key: value}}, unreadable, notes}`,
 every note's frontmatter as it is on disk now, which `prop` on `search` and
 `files` filters on; there what the tools answer `bad_argument` to in `prop` and
-`order` raises `ValueError`.
+`order` raises `ValueError`. `vocabulary(folder)` gives the `properties` of a
+listing; `files` does not carry it.
 `walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
 `failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
 would serve (or None), `document_text(path)` the text the index reads with a

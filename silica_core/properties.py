@@ -10,12 +10,15 @@ nowhere, so a search that asks for no property pays nothing for this.
 """
 from __future__ import annotations
 
+import copy
 import datetime
+import json
 import math
 import operator
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from itertools import accumulate
 from pathlib import Path
@@ -154,7 +157,7 @@ def _as_link(element: list[Any]) -> str:
     for _ in range(2):  # and no deeper: an alias makes a list that holds itself
         if isinstance(inner, list) and len(inner) == 1:
             inner = inner[0]
-    return "" if inner is None or isinstance(inner, (list, dict)) else f"[[{inner}]]".casefold()
+    return "" if inner is None or isinstance(inner, (list, dict)) else f"[[{inner}]]"
 
 
 def _texts(key: str, value: Any) -> frozenset[str]:
@@ -167,7 +170,7 @@ def _texts(key: str, value: Any) -> frozenset[str]:
         text = "" if element is None else str(element).strip().casefold()
         texts.add(text)
         if isinstance(element, list):  # whole: `- [1/2]` is the same value to YAML, and is no note named 2
-            texts.add(_link_path(_as_link(element)))
+            texts.add(_link_path(_as_link(element)).casefold())
         elif path := _link_path(text):
             texts |= {path, path.rpartition("/")[2].strip()}
         elif key in _TAG_KEYS and isinstance(element, str):
@@ -238,6 +241,11 @@ def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
         yield rel, kept
 
 
+def read_notes(walked: Iterable[Walked]) -> dict[str, _Note]:
+    """The notes among `walked`, by path, for `matching` and `vocabulary`."""
+    return dict(_notes(walked))
+
+
 def read_map(walked: Iterable[Walked]) -> dict:
     """`props` (path -> its properties), `unreadable` (the notes whose block is
     not a mapping, or that could not be opened) and `notes`, how many Markdown
@@ -262,8 +270,8 @@ class Matched(NamedTuple):
     hints: tuple[str, ...] = ()  # what to write instead of a criterion that was read as something else
 
 
-def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison], order_key: str = "") -> Matched:
-    """The notes among `walked` for which every criterion `holds`, or compares.
+def matching(notes: Mapping[str, _Note], asked: list[tuple[str, str] | Comparison], order_key: str = "") -> Matched:
+    """Those of `notes` for which every criterion `holds`, or compares.
     `order_key` narrows nothing and is named among `unknown` as theirs are."""
     keys = [criterion[0] for criterion in asked] + [order_key] * bool(order_key)
     unknown = set(keys)
@@ -273,7 +281,7 @@ def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison]
     accepted = [(c[0], _accepted(c[0], c[1])) for c in asked if not isinstance(c, Comparison)]
     passing: dict[str, _Note] = {}
     unreadable = uncomparable = 0
-    for rel, note in _notes(walked):
+    for rel, note in notes.items():
         unreadable += note.props is None
         compares, lacking = True, False
         for at, c in compared:
@@ -343,3 +351,161 @@ def written(note: _Note, key: str, placed: Any) -> Any:
     given = next(v for k, v in (note.props or {}).items() if str(k).casefold() == key)
     value = next(v for v in (given if isinstance(given, list) else [given]) if read(v) == placed)
     return value.isoformat() if isinstance(value, datetime.date) else value
+
+
+# What a vocabulary lists of a key and of a folder, and its size as JSON; a text over _LONG is cut when that is passed.
+_VALUES, _KEYS, _SIZE, _LONG = 20, 40, 4096, 40
+
+
+# The last vocabulary and the notes it is of, which a search may ask for at every call.
+_TOLD: tuple[Mapping[str, _Note], bool, dict[str, Any]] | None = None
+
+
+class _Key:
+    """What the notes say under one key."""
+
+    def __init__(self) -> None:
+        self.notes = 0
+        self.kinds: Counter[str] = Counter()  # of values, a list being each of its elements
+        self.values: Counter[str] = Counter()  # casefolded, as a criterion compares them -> notes
+        self.spelled: Counter[str] = Counter()  # as written -> notes
+        self.readings: list[tuple[Any, str]] = []  # the dates or the numbers, with the note's path
+        self.links: set[str] = set()  # the names its links have, casefolded
+
+    def spelling(self) -> dict[str, str]:
+        """Each value as most notes write it."""
+        out: dict[str, str] = {}
+        for text, _count in _commonest(self.spelled):
+            out.setdefault(text.casefold(), text)
+        return out
+
+
+def _commonest(counts: Counter[str]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _said(key: str, element: Any) -> tuple[str, str]:
+    """The kind of one value, and the text that asks for it; "" for a mapping, which nothing asks for."""
+    if isinstance(element, dict):
+        return "mapping", ""
+    if isinstance(element, list) and (path := _link_path(_as_link(element))):
+        return "link", path  # whole, as `_texts` has it
+    if isinstance(element, str) and (path := _link_path(element.strip())):
+        return "link", path.rpartition("/")[2].strip() or path
+    kind = "date" if _as_date(element) is not None else "number" if _as_number(element) is not None else "text"
+    text = str(element).strip()
+    return kind, text.removeprefix("#") if key in _TAG_KEYS else text
+
+
+def _gathered(notes: Mapping[str, _Note]) -> tuple[dict[str, _Key], dict[str, set[str]]]:
+    """What is said under each key, and what a link may name (a note's name, or
+    its path as `[[a/b]]` without quotes is read) -> the types of those notes."""
+    keys: dict[str, _Key] = {}
+    types: dict[str, set[str]] = {}
+    for rel, note in notes.items():
+        names = set()
+        for k, given in (note.props or {}).items():
+            name = str(k).casefold()
+            if name in names or not note.texts[name]:  # said twice, or empty: no value, as `prop_unknown` has it
+                continue
+            names.add(name)
+            key = keys.setdefault(name, _Key())
+            key.notes += 1
+            shown: dict[str, str] = {}
+            for element in given if isinstance(given, list) else [given]:
+                if element is None or not str(element).strip():
+                    continue
+                kind, text = _said(name, element)
+                key.kinds[kind] += 1
+                if text:
+                    shown.setdefault(text.casefold(), text)
+                if kind == "link":
+                    key.links.add(text.casefold())
+            key.values.update(shown.keys())
+            key.spelled.update(shown.values())
+            key.readings += [(reading, rel) for reading in note.dates.get(name, ()) + note.numbers.get(name, ())]
+            if name == "type":
+                path = rel[:-3].casefold()
+                for target in {path, path.rpartition("/")[2]}:
+                    types.setdefault(target, set()).update(shown)
+    return keys, types
+
+
+def _entry(name: str, key: _Key, notes: Mapping[str, _Note], to: Counter[str]) -> dict[str, Any]:
+    kinds = dict(_commonest(key.kinds))
+    if kinds.keys() <= {"text", "mapping"}:
+        kind = "text"
+    else:
+        kind = "mixed" if len(kinds) > 1 else next(iter(kinds))
+    entry: dict[str, Any] = {"key": name, "kind": kind, "notes": key.notes}
+    if kinds.keys() != {kind}:
+        entry["kinds"] = kinds
+    if to:
+        entry["to"] = dict(_commonest(to))
+    if kind in ("date", "number"):
+        for end, (reading, rel) in (("min", min(key.readings)), ("max", max(key.readings))):
+            entry[end] = written(notes[rel], name, reading)
+        return entry
+    if len(key.values) > _VALUES:
+        return {**entry, "distinct": len(key.values)}
+    spelling = key.spelling()
+    return {**entry, "values": [[spelling[value], count] for value, count in _commonest(key.values)], "more": 0}
+
+
+def _reached(key: _Key, types: Mapping[str, set[str]], spelling: Mapping[str, str]) -> Counter[str]:
+    """How many of a key's links reach a note of each type, "" for no note or no type;
+    none when links are not most of its values. A name several notes have counts under each of their types."""
+    if key.kinds["link"] * 2 <= key.kinds.total():
+        return Counter()
+    return Counter(spelling.get(kind, "") for name in key.links for kind in types.get(name) or ("",))
+
+
+def _narrowed(entry: Mapping[str, Any], values: int, cut: list[str]) -> dict[str, Any]:
+    """An entry with its long texts cut, each added to `cut`, and the first `values` of its values and types."""
+    def short(said: Any) -> Any:
+        text = str(said)
+        if len(text) <= _LONG:
+            return said
+        cut.append(text)
+        return text[:_LONG - 1] + "…"
+
+    out = {field: short(said) if field in ("key", "min", "max") else said for field, said in entry.items()}
+    if "to" in entry:
+        to: Counter[str] = Counter()  # adds up two types that are one once cut
+        for kind, count in list(entry["to"].items())[:values]:
+            to[short(kind)] += count
+        out["to"] = dict(to)
+        if len(entry["to"]) > values:
+            out["to_more"] = len(entry["to"]) - values
+    if "values" in entry:
+        out["values"] = [[short(text), count] for text, count in entry["values"][:values]]
+        out["more"] = len(entry["values"]) - len(out["values"])
+    return out
+
+
+def vocabulary(notes: Mapping[str, _Note], links_reach: bool = True) -> dict[str, Any]:
+    """The keys the notes carry, those more notes carry first, each with its
+    kind and its values or its range. Over its size the long texts are cut,
+    then the values, then the keys, and each cut is counted. `links_reach` looks the links' names up among `notes`."""
+    global _TOLD
+    kept = _TOLD
+    # by identity: a note not read again is the same object, and one whose list holds itself cannot be compared
+    if kept is not None and kept[1] == links_reach and kept[0].keys() == notes.keys() \
+            and all(note is kept[0][rel] for rel, note in notes.items()):
+        return copy.deepcopy(kept[2])
+    gathered, types = _gathered(notes)
+    type_names = gathered["type"].spelling() if "type" in gathered else {}
+    keys = sorted(gathered.items(), key=lambda item: (-item[1].notes, item[0]))
+    entries = [_entry(name, key, notes, _reached(key, types, type_names) if links_reach else Counter())
+               for name, key in keys[:_KEYS]]
+    counts = {"notes": len(notes), "with_properties": sum(any(note.texts.values()) for note in notes.values()),
+            "unreadable": sum(note.props is None for note in notes.values())}
+    told: dict[str, Any] = {**counts, "keys": entries, "more_keys": len(keys) - len(entries)}
+    for values, listed in [(n, len(entries)) for n in range(_VALUES, -1, -1)] + [(0, n) for n in range(len(entries), -1, -1)]:
+        if len(json.dumps(told, ensure_ascii=False)) <= _SIZE:
+            break
+        cut: list[str] = []
+        shown = [_narrowed(entry, values, cut) for entry in entries[:listed]]
+        told = {**counts, "keys": shown, "more_keys": len(keys) - listed, **({"cut": len(cut)} if cut else {})}
+    _TOLD = (notes, links_reach, told)
+    return copy.deepcopy(told)

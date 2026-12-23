@@ -913,8 +913,17 @@ def _strings_under(folder: str, within: list[str] | None):
 
 def _run_properties(folder: str = "", within: list[str] | None = None) -> dict:
     """`Engine.properties`: what every note the walk admits says of itself, now."""
-    return properties.read_map((rel, full, st) for rel, full in _strings_under(folder, within)
-                               if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
+    return properties.read_map(_walked_notes(folder, within))
+
+
+def _run_vocabulary(folder: str = "", within: list[str] | None = None) -> dict:
+    """`Engine.vocabulary`: the keys of the notes the walk admits, now."""
+    return properties.vocabulary(properties.read_notes(_walked_notes(folder, within)), links_reach=not folder.strip())
+
+
+def _walked_notes(folder: str, within: list[str] | None) -> Iterator[properties.Walked]:
+    return ((rel, full, st) for rel, full in _strings_under(folder, within)
+            if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
 
 
 # What a path deleted since its folder was listed answers; any other error leaves it there, out of sight.
@@ -1561,17 +1570,21 @@ def silica_files(
     root. `unread_pages` on a PDF or its `.md` names the pages that are a scan
     or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
-    ever indexed: an empty listing there is not "no files"."""
-    return _bad_prop(prop, order) or _run_files(folder, status, limit, cursor, since, prop=prop, order=order)
+    ever indexed: an empty listing there is not "no files". `properties`, on the
+    first page, names what `prop` and `order` can ask for: the keys the folder's
+    notes carry, with their kind and values."""
+    return _bad_prop(prop, order) or _run_files(folder, status, limit, cursor, since, prop=prop, order=order, tell_properties=True)
 
 def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str = "", since: str = "",
-               within: list[str] | None = None, prop: list[str] | None = None, order: str = "") -> dict:
+               within: list[str] | None = None, prop: list[str] | None = None, order: str = "",
+               tell_properties: bool = False) -> dict:
     """`silica_files` with an allow-list. Kept apart so the MCP tool's schema
     never shows `within`: the list is a caller's permission boundary, not a
     model's choice. Under it the reply is that of a root holding only the
     admitted files: the walk never yields the rest, so no row, count, total
     or cursor is computed from them. Under `prop` too, for the notes that
-    carry it, and under `order`, for the notes."""
+    carry it, and under `order`, for the notes. `tell_properties` is the
+    tool's: a host that lists often would pay for a field it does not read."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS, page_list, page_ranges
 
     asked = properties.parse_criteria(prop)
@@ -1609,8 +1622,11 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     excluded_dirs = 0
     unlisted: dict[str, str] = {}
     walked = [(rel, full, None if full is None else _stat(full, rel, unlisted)) for rel, full in _walk(base, allowed, unlisted)]
-    matched = properties.matching(((rel, full, st) for rel, full, st in walked if full is not None and st is not None),
-                                  asked, order_key) if asked or order_key else None
+    tell_properties = tell_properties and not cursor
+    notes = properties.read_notes((rel, full, st) for rel, full, st in walked if full is not None and st is not None) \
+        if asked or order_key or tell_properties else {}
+    matched = properties.matching(notes, asked, order_key) if asked or order_key else None
+    told = properties.vocabulary(notes, links_reach=not scope) if tell_properties else {}
     for rel, full, st in walked:
         if matched is not None and rel not in matched.paths:
             continue
@@ -1704,6 +1720,7 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         page = [{**e, "value": properties.written(matched.notes[e["path"]], order_key, places[e["path"]])} for e in page]
     truncated = offset + limit < len(entries)
     return {"root": str(root), **({"scope": visible} if matched is not None else {}),
+            **({"properties": told} if told.get("with_properties") else {}),  # before the rows, which can be 200
             "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
@@ -1993,7 +2010,7 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = 
     while index_state(live=live)["state"] == "cold" and embeddings.warmup_state()["state"] == "warming":
         embeddings.wait_lexical(0.5)
     # before the lock too: the first filter of a process reads every note
-    matched = properties.matching((w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
+    matched = properties.matching(properties.read_notes(w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
     with _STORE_RW:
         reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, _refused(live, unlisted), exclude, within,
                         None if matched is None else matched.paths)

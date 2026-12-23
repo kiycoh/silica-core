@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from silica_core import properties
-from silica_core.properties import holds, matching, parse_criteria, parse_criterion, read_map
+from silica_core.properties import holds, matching, parse_criteria, parse_criterion, read_map, read_notes
 
 
 def walk_of(root: Path):
@@ -23,7 +23,7 @@ def note(path: Path, block: str, *, at: int = 1_700_000_000) -> Path:
 
 
 def found(root: Path, *asked: str) -> list[str]:
-    return sorted(matching(walk_of(root), parse_criteria(list(asked))).paths)
+    return sorted(matching(read_notes(walk_of(root)), parse_criteria(list(asked))).paths)
 
 
 def test_criterion_splits_at_the_first_colon_and_drops_quotes():

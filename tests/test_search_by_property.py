@@ -278,7 +278,8 @@ def test_a_listing_in_the_order_of_a_value_loses_no_note(engine, dated):
     assert [row["path"] for row in listed["files"][50:]] == sorted(
         [f"dated/{kind}{i}.md" for kind in ("text", "bare") for i in range(5)] + ["dated/empty.md"])
     assert listed["total"] == 61 and listed["scope"]["order_missing"] == 11 and listed["scope"]["prop_unknown"] == []
-    assert core.silica_files(folder="dated", order="due") == listed and json.dumps(listed)
+    told = core.silica_files(folder="dated", order="due")
+    assert told.pop("properties") and told == listed and json.dumps(listed)
 
 
 def test_the_order_turned_round_keeps_ties_by_path_and_the_missing_last(engine, root):

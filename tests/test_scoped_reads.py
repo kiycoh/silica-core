@@ -252,6 +252,7 @@ def unscoped_replies(roots) -> list[dict]:
         r = masked(r)
         for row in r.get("files", []):
             row.pop("modified", None)
+        r.pop("properties", None)  # the tool's own field since 2026-12-23: tests/test_property_vocabulary.py
         return r
 
     return [clean(r) for r in [silica_read(p, **kw) for p, kw in READ_CALLS] + [silica_files(**kw) for kw in FILES_CALLS]]

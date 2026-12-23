@@ -104,8 +104,8 @@ def _checked(within: list[str] | None) -> list[str] | None:
 
 class Engine:
     """silica-core on one root. Every method that serves content (`search`,
-    `read`, `files`, `properties`, `walk`, `unreadable`, `version_of`,
-    `document_text`) takes the root-relative allow-list `within`: None is the whole root, `[]`
+    `read`, `files`, `properties`, `vocabulary`, `walk`, `unreadable`,
+    `version_of`, `document_text`) takes the root-relative allow-list `within`: None is the whole root, `[]`
     is nothing, and a file outside the list reads as a file that is not
     there. Under a list every number and word list of a reply is computed
     over the admitted files alone. `build_index`, `index_inventory` and
@@ -225,6 +225,12 @@ class Engine:
         `files` filters on this; a criterion or an order that is none raises ValueError."""
         with self._entered(within) as within:
             return core._run_properties(folder, within)
+
+    def vocabulary(self, *, within: list[str] | None = None, folder: str = "") -> dict:
+        """What `prop` and `order` can ask for: the keys the notes carry, each
+        with its kind, how many notes carry it, and its values or its range."""
+        with self._entered(within) as within:
+            return core._run_vocabulary(folder, within)
 
     def walk(self, folder: str = "", *, within: list[str] | None = None) -> list[tuple[str, Path | None]]:
         """A list, not core's generator: a generator would read the root at its
