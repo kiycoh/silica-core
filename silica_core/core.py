@@ -2146,15 +2146,16 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     read_at = meta.get("source_at", {})
     unsourced = meta.get("source_built_at") != meta.get("built_at") and any(
         read_at.get(r) != mt for r, mt in meta.get("stamps", {}).items() if r.lower().endswith(".md"))
+    # However many too: none of these PDFs can be found, and nothing in a reply says so. Over the budget their words
+    # alone: a search does not wait for their vectors, which the next server makes as it starts.
+    left_out = state["state"] == "stale" and state["pending"] > STALE_BUDGET and _left_out(meta, live)
     if warm["state"] != "warming" and (
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
             or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))
             # however many: a unit is found by where it starts, and none starts where the older cut put it
-            or _to_recut(meta, live)
-            # however many too: none of these PDFs can be found, and nothing in a reply says so
-            or (state["state"] == "stale" and _left_out(meta, live))):
+            or _to_recut(meta, live) or left_out):
         # `wait=False`: another process mid-build is served around, not waited for
-        state = build_index(embed=embeddings.lazy_embed(), live=live, wait=False)["index"]
+        state = build_index(embed=embeddings.lazy_embed() and not left_out, live=live, wait=False)["index"]
         meta = _kept_meta()
     # else: served as it is; `index` in the reply says stale and how far behind
     unit_allowed = _admission(within, units=True)

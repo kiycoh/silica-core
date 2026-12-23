@@ -143,8 +143,13 @@ def test_an_older_version_on_the_same_index_is_put_right_at_the_next_search(root
     root.core.build_index(live={r: mt for r, mt in root.core._notes().items() if r.endswith(".md") or r == "dam.pdf"})
     assert "dam54.pdf" not in orjson.loads((root.index / "stamps.json").read_bytes())["stamps"]
     monkeypatch.setattr(root.core, "_KEPT_STAMPS", None)
+    from silica_core import embeddings
+    asked, build = [], root.core.build_index
+    monkeypatch.setattr(embeddings, "lazy_embed", lambda: True)  # a server with its vectors ready
+    monkeypatch.setattr(root.core, "build_index", lambda **kw: asked.append(kw["embed"]) or build(**{**kw, "embed": False}))
     root.found("turbine shaft crack")
     assert root.rows()["dam54.pdf"]["status"] == "indexed"
+    assert asked == [False], "the words before the answer; the vectors of so many PDFs would be minutes"
 
 
 def test_a_note_outside_the_list_changes_nothing_of_the_pdf(root):
