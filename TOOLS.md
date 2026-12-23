@@ -227,7 +227,8 @@ first search after the upgrade puts them back, however many they are, and can
 take that long: about 15 to 30 s for 424 PDFs, once. Cut short, it loses the
 last seconds of its work, and the next search goes on from there. A client that
 cancels the call cuts nothing short: it runs to its end in the server, which
-answers other calls meanwhile. PDFs put back
+answers `silica_read` and `silica_files` meanwhile; another `silica_search` waits
+for that one to end. PDFs put back
 by a search on a server already up have words and no vectors until the next
 start, or until a search that finds a changed note, which makes them all and
 waits. Until then `dense` says `ready`; its `docs`, the documents with vectors,

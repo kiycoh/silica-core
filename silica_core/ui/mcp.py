@@ -17,7 +17,7 @@ import math
 import os
 import signal
 import sys
-from typing import Any
+from typing import Any, cast
 
 CORE_TOOLS = (
     "silica_files",
@@ -228,6 +228,17 @@ def run_mcp(extended: bool = False, retrieval: str = "lexical") -> int:
         # mcp 1.30.0, end the server. No limit: there are as many as calls, and each is made already.
         replies, made = anyio.create_memory_object_stream[Any](math.inf)
 
+        class Replies:
+            """The stream's own `send` lets the loop turn once before it writes, and a cancellation in that turn ends the server too."""
+            async def send(self, reply: Any) -> None:
+                replies.send_nowait(reply)
+
+            async def __aenter__(self) -> Replies:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                replies.close()
+
         async def write_replies() -> None:
             async with made, write:
                 async for reply in made:
@@ -235,7 +246,7 @@ def run_mcp(extended: bool = False, retrieval: str = "lexical") -> int:
 
         async with stdio_server() as (read, write), anyio.create_task_group() as writing:
             writing.start_soon(write_replies)
-            await server.run(read, replies, server.create_initialization_options())
+            await server.run(read, cast(Any, Replies()), server.create_initialization_options())
 
     print(f"silica-core mcp: serving {n} tools on stdio, waiting for a client (Ctrl+C to stop)", file=sys.stderr)
     signal.signal(signal.SIGINT, stop)  # until the loop runs
