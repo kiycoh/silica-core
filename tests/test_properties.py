@@ -191,3 +191,12 @@ def test_a_tag_of_thousands_of_levels_costs_no_more_than_a_long_one():
     deep = "a/" * 2_000 + "a"
     texts = properties._texts("tags", deep)
     assert {"a", "a/a", deep} <= texts and sum(map(len, texts)) < 20 * len(deep)
+
+
+def test_a_number_too_long_to_write_makes_its_note_unreadable_and_stops_nothing(tmp_path):
+    """Python writes no int of over 4,300 digits, and YAML reads one from hexadecimal."""
+    note(tmp_path / "a.md", "id: 0x" + "f" * 5000 + "\nstatus: open")
+    note(tmp_path / "b.md", "status: open")
+    told = read_map(walk_of(tmp_path))
+    assert told["unreadable"] == ["a.md"] and list(told["props"]) == ["b.md"] and told["notes"] == 2
+    assert found(tmp_path, "status: open") == ["b.md"]

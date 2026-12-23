@@ -141,6 +141,10 @@ def _read_block(full: str | Path) -> dict[Any, Any] | None:
         props, raw, _body = split(text)
         if raw is None and text.startswith("---") and len(text) == _HEAD:
             props, raw, _body = split(text + fh.read())  # the block closes further on, or never does
+    try:
+        str(props)
+    except ValueError:  # a hexadecimal of over 4,300 digits, which YAML reads and Python does not write
+        return None
     return {} if raw is None else props
 
 
