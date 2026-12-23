@@ -20,6 +20,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +46,10 @@ jobs:
       # [pdf] extra any more — the mineru subprocess is patched in the suite.
       - run: uv sync --locked --extra dev --extra connect --extra mcp
 
-      - run: uv run pytest -q
+      # A test that waits for ever said nothing for six hours (2026-12-23): after
+      # two minutes without a result the stacks of every thread are printed, and
+      # the job's own limit ends what still hangs.
+      - run: uv run python -X faulthandler -m pytest -q -o faulthandler_timeout=120
 
       # Both are seconds and both were green when this file landed
       # (2026-08-22: 9/9 contracts kept, 0 mypy errors over 206 files). They

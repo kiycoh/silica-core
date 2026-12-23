@@ -472,6 +472,9 @@ def test_a_warm_up_that_keeps_failing_is_tried_less_and_less_often(root, monkeyp
     monkeypatch.setattr(models, "is_ours", lambda url: True)
     monkeypatch.setattr(models, "wait_first_answer", lambda url: None)
     monkeypatch.setattr(root, "build_index", lambda **kw: {"error": {"hint": "down"}} if kw.get("embed") else {})
+    # the clock above is the whole process's: a gathering under it would date the last call a day ahead,
+    # and on a machine up for minutes every later gathering would wait for that day (the CI of 2026-12-23)
+    monkeypatch.setattr(root, "gather_properties_apart", lambda: None)
     embeddings.warm_up().join()
     tried = []
     real = embeddings.warm_up
