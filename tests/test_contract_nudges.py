@@ -59,3 +59,11 @@ def test_the_mod_serves_the_guidance_block_verbatim():
         "regenerate: python -c \"import json; from silica_core.onboarding.guidance import GUIDANCE; "
         "print('export const GUIDANCE = ' + json.dumps(GUIDANCE))\" > hooks/guidance.ts")
     assert g.START in ts, "the marker the mod looks for in CLAUDE.md is exported beside it"
+
+
+def test_the_property_argument_says_how_to_compare_and_fits():
+    from silica_core.tools import TOOLS
+    for name in ("silica_search", "silica_files"):
+        said = TOOLS[name].json_schema()["function"]["parameters"]["properties"]["prop"]["description"]
+        assert "`due >= 2026-12-23`" in said and "prop_unknown" in said
+        assert len(said) < 400, f"{name}'s `prop` is {len(said)} chars"

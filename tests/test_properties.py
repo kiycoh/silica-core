@@ -191,3 +191,64 @@ def test_a_tag_of_thousands_of_levels_costs_no_more_than_a_long_one():
     deep = "a/" * 2_000 + "a"
     texts = properties._texts("tags", deep)
     assert {"a", "a/a", deep} <= texts and sum(map(len, texts)) < 20 * len(deep)
+
+
+# --- comparisons (design of 2026-12-23, stage 2) -------------------------------
+
+def dues(root: Path, **values: str) -> Path:
+    for name, value in values.items():
+        note(root / f"{name}.md", f"due: {value}")
+    return root
+
+
+def test_a_day_asked_for_holds_the_whole_day(tmp_path):
+    dues(tmp_path, before="2026-12-22", day="2026-12-23", evening="2026-12-23 18:00:00", after="2026-12-24",
+         text='"2026-12-23 18:00"', some="[2026-12-01, 2027-01-01]")
+    that_day = ["day.md", "evening.md", "text.md"]
+    assert found(tmp_path, "due <= 2026-12-23") == sorted(["before.md", "some.md", *that_day])
+    assert found(tmp_path, "due < 2026-12-23") == ["before.md", "some.md"]
+    assert found(tmp_path, "Due >= '2026-12-23'") == sorted(["after.md", "some.md", *that_day])
+    assert found(tmp_path, "due>2026-12-23") == ["after.md", "some.md"]
+    assert found(tmp_path, "due >= 2026-12-22", "due < 2026-12-23", "due: 2026-12-22") == ["before.md"]
+
+
+def test_a_time_with_a_zone_is_compared_as_it_is_written(tmp_path):
+    """The reading must not depend on the machine's own zone, and one key holds all of these in a real vault."""
+    values = dict(zone="2026-12-23T09:00:00+13:00", utc="2026-12-23T11:00:00Z", plain="2026-12-23 10:00:00",
+                  day="2026-12-23", first="0001-01-01T00:00:00+13:00", last="9999-12-31T23:59:59-11:00",
+                  slashed="24/10/2025 14:12", commas='"2025, 03, 01 1:3:02"', about='"2026-12-23 circa"',
+                  none='"2026-02-30"', digits="20261223")
+    for name, value in values.items():
+        note(tmp_path / f"{name}.md", f"last modified: {value}")
+    assert found(tmp_path, "last modified >= 2026-12-23", "last modified <= 2026-12-23") == [
+        "day.md", "plain.md", "utc.md", "zone.md"]
+    assert found(tmp_path, "last modified > 2026-12-23T09:00", "last modified < 2026-12-24") == ["plain.md", "utc.md"]
+    assert found(tmp_path, "last modified < 2026-12-23T11:00-08:00", "last modified > 2026-01-01") == [
+        "day.md", "plain.md", "zone.md"]  # a day with no time is its midnight
+    assert found(tmp_path, "last modified < 0001-01-02") == ["first.md"]
+    assert found(tmp_path, "last modified > 9999-12-30") == ["last.md"]
+
+
+def test_a_number_is_compared_as_one(tmp_path):
+    values = dict(nine="9", ten="10", text='"10.5"', small="-1e3", yes="true", nan=".nan", inf=".inf", word="ten",
+                  huge='"1e999"', digits='"' + "9" * 5000 + '"', nan_text='"nan"', other='"１１"', some="[1, 12, x]",
+                  day="2026-12-23")
+    dues(tmp_path, **values)
+    assert found(tmp_path, "due >= 10") == ["some.md", "ten.md", "text.md"]
+    assert found(tmp_path, "due < 9.5") == ["nine.md", "small.md", "some.md"]
+    assert found(tmp_path, "due > -2000", "due < .5") == ["small.md"]
+    note(tmp_path / "id.md", "id: 9007199254740993")
+    assert found(tmp_path, "id <= 9007199254740993") == found(tmp_path, "id >= 9007199254740993") == ["id.md"]
+    assert found(tmp_path, "id > 9007199254740992") == ["id.md"]
+
+
+def test_a_text_is_a_comparison_only_when_a_date_or_a_number_follows_its_first_operator(tmp_path):
+    note(tmp_path / "text.md", "status: a > 5\nlink: https://a.example/?x>5")
+    note(tmp_path / "keys.md", '"a>b": c\n"x<=1": y\n"due >= 2026-12-23": z')
+    assert found(tmp_path, "status: a > 5") == found(tmp_path, "link: https://a.example/?x>5") == ["text.md"]
+    for asked in ("a>b: c", "x<=1: y", "due >= 2026-12-23: z"):
+        assert found(tmp_path, asked) == ["keys.md"], asked
+    for bad in ("due >= soon", "due >= 2026-13-01", "due >= 2026-12", "due >=", ">= 5", "a < b > 5", "due != 5"):
+        with pytest.raises(ValueError, match="key: value.*due >= 2026-12-23") as refused:
+            parse_criteria([bad])
+        assert repr(bad) in str(refused.value)

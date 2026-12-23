@@ -236,3 +236,31 @@ def test_the_two_tools_take_the_filter_and_never_show_the_list(engine):
         params = TOOLS[name].json_schema()["function"]["parameters"]
         assert params["properties"]["prop"]["type"] == "array" and "within" not in params["properties"]
         assert "prop" not in params.get("required", [])
+
+
+# --- comparisons and order (design of 2026-12-23, stage 2) ---------------------
+
+@pytest.fixture
+def dated(root) -> Path:
+    """Measure 4's: 50 notes with a date, 5 with a text in its place, 5 without the key; and one with it empty."""
+    for i in range(50):
+        write(root, f"dated/{i:02}.md", f"due: 2026-{1 + i * 7 % 12:02}-{1 + i % 28:02}", "An invoice.")
+    for i in range(5):
+        write(root, f"dated/text{i}.md", "due: TBD", "An invoice.")
+        write(root, f"dated/bare{i}.md", "status: open", "An invoice.")
+    write(root, "dated/empty.md", "due:", "An invoice.")
+    return root
+
+
+def test_what_carries_the_key_and_cannot_be_compared_is_counted(engine, dated):
+    late = [f"dated/{i:02}.md" for i in range(50) if 1 + i * 7 % 12 >= 7]
+    for reply in (engine.files(prop=["due >= 2026-07-01"]), engine.search("invoice", prop=["due >= 2026-07-01"], k=99),
+                  core.silica_files(prop=["due >= 2026-07-01"])):
+        assert sorted(paths(reply)) == late and reply["scope"]["prop_docs"] == len(late)
+        assert reply["scope"]["prop_uncomparable"] == 5 and reply["scope"]["prop_unknown"] == []
+    both = engine.files(prop=["due > 3", "due >= 2026-07-01"])["scope"]
+    assert both["prop_docs"] == 0 and both["prop_uncomparable"] == 55  # a note is counted once
+    assert "prop_uncomparable" not in engine.files(prop=["due: TBD"])["scope"]
+    assert engine.files(prop=["duo > 3"])["scope"]["prop_unknown"] == ["duo"]
+    scoped = engine.files(prop=["due >= 2026-07-01"], within=["dated/01.md", "dated/text1.md", "dated/bare1.md"])
+    assert scoped["scope"]["prop_uncomparable"] == 1 and scoped["scope"]["prop_docs"] == 1 == scoped["total"]

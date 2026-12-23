@@ -936,7 +936,8 @@ def _prop_scope(prop: list[str] | None, matched: properties.Matched) -> dict:
     key or a number from outside would tell of notes the caller may not see.
     A note whose properties cannot be read passes no filter, so it is counted."""
     return {"prop": prop, "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
-            **({"prop_unreadable": matched.unreadable} if matched.unreadable else {})}
+            **({"prop_unreadable": matched.unreadable} if matched.unreadable else {}),
+            **({"prop_uncomparable": matched.uncomparable} if matched.uncomparable else {})}
 
 
 def _folder_is_hidden(base: Path, scope: str, allowed: Callable[[str], bool] | None) -> bool:
@@ -1520,8 +1521,9 @@ def _stem(rel: str) -> str:
 # 1. files
 # ---------------------------------------------------------------------------
 
-_PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`; case is ignored, and a "
-         "list matches by any element. `scope.prop_unknown` in the reply names the keys no note carries")
+_PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`, or compares as "
+         "`due >= 2026-12-23` (<=, >=, <, >; a date or a number); case is ignored, and a list matches by any element. "
+         "`scope.prop_unknown` in the reply names the keys no note carries")
 
 
 def _bad_prop(prop: list[str] | None) -> dict | None:

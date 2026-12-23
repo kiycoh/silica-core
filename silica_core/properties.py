@@ -10,10 +10,13 @@ nowhere, so a search that asks for no property pays nothing for this.
 """
 from __future__ import annotations
 
+import datetime
+import math
+import operator
 import os
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from itertools import accumulate
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -31,12 +34,21 @@ _LINK = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]")
 # The keys whose values are a hierarchy: a `/` under any other is a path's, or an address's.
 _TAG_KEYS = frozenset({"tags", "tag"})
 
+# `key <op> value`: no colon before the operator, which is the first in the text.
+_COMPARISON = re.compile(r"([^:<>]+)(<=|>=|<|>)(.*)", re.DOTALL)
+_OPERATORS: dict[str, Callable[[Any, Any], bool]] = {
+    "<=": operator.le, ">=": operator.ge, "<": operator.lt, ">": operator.gt}
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ].+)?")
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(\.[0-9]*)?|(\.[0-9]+))([eE][+-]?[0-9]+)?")  # `float` alone takes 1_000, nan and １
+
 
 class _Note(NamedTuple):
     mtime_ns: int
     size: int
     props: dict[Any, Any] | None  # None: the block is there and is not a mapping
     texts: dict[str, frozenset[str]]  # what `holds` compares, ready: a filter asks every note at every search
+    dates: dict[str, tuple[datetime.datetime, ...]]  # the same for a comparison; only the keys that hold one
+    numbers: dict[str, tuple[int | float, ...]]
 
 
 # By absolute path. shortcut: nothing leaves it, 2.3 KB a note with four properties
@@ -47,20 +59,85 @@ _MEMO: dict[str, _Note] = {}
 _SETTLED_NS = 2_000_000_000
 
 
+class Comparison(NamedTuple):
+    key: str
+    op: str
+    bound: datetime.datetime | int | float
+    whole_day: bool  # the bound is a day with no time
+
+
+def _as_date(value: Any) -> datetime.datetime | None:
+    """A date, as YAML read it or in a text; None for any other value. The
+    clock as it is written, the zone dropped: Python orders no zoned time
+    against a plain one, and one key holds both. A day is its midnight."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not _DATE.fullmatch(text):  # `fromisoformat` alone takes 20261223, a number here
+            return None
+        try:
+            value = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if isinstance(value, datetime.datetime):
+        return value.replace(tzinfo=None)
+    return datetime.datetime.combine(value, datetime.time()) if isinstance(value, datetime.date) else None
+
+
+def _as_number(value: Any) -> int | float | None:
+    """A finite number, as YAML read it or in a text; None for any other value, `true` included."""
+    if isinstance(value, str):
+        parts = _NUMBER.fullmatch(value.strip())
+        if not parts:
+            return None
+        try:
+            value = float(value) if any(parts.groups()) else int(value)  # an int stays exact past 2**53
+        except ValueError:  # more digits than Python turns into an int
+            return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if isinstance(value, int) or math.isfinite(value) else None
+
+
+def _comparable(note: _Note, asked: Comparison) -> tuple[Any, ...]:
+    """The property's values that are of the bound's kind."""
+    return (note.dates if isinstance(asked.bound, datetime.datetime) else note.numbers).get(asked.key, ())
+
+
+def _compares(note: _Note, asked: Comparison) -> bool:
+    """Whether any of the property's values is on the asked side of the bound."""
+    holds_for, bound, values = _OPERATORS[asked.op], asked.bound, _comparable(note, asked)
+    if asked.whole_day and isinstance(bound, datetime.datetime):
+        return any(holds_for(when.date(), bound.date()) for when in values)
+    return any(holds_for(value, bound) for value in values)
+
+
 def parse_criterion(text: str) -> tuple[str, str]:
     """`key: value` as both halves casefolded, the quotes around the value
     dropped. Raises ValueError naming the text when a half is missing."""
     key, _, value = text.partition(":")
     key, value = key.strip(), value.strip().strip("\"'").strip()
     if not (key and value):
-        raise ValueError(f'a property is asked for as "key: value", not {text!r}')
+        raise ValueError('a property is asked for as "key: value", or compared with a date or a number '
+                         f'as "due >= 2026-12-23", not {text!r}')
     return key.casefold(), value.casefold()
 
 
-def parse_criteria(prop: list[str] | None) -> list[tuple[str, str]]:
-    """No list and an empty one are no filter: models send `[]` for an
-    argument they do not use."""
-    return [parse_criterion(text) for text in prop or []]
+def _parse_comparison(text: str) -> Comparison | None:
+    """`key <op> value` when the value is a date or a number; None for any other text,
+    which is an equality or nothing."""
+    parts = _COMPARISON.fullmatch(text)
+    if not parts or not (key := parts[1].strip()):
+        return None
+    value = parts[3].strip().strip("\"'").strip()
+    date = _as_date(value)
+    bound = _as_number(value) if date is None else date
+    return None if bound is None else Comparison(key.casefold(), parts[2], bound, date is not None and len(value) == 10)
+
+
+def parse_criteria(prop: list[str] | None) -> list[tuple[str, str] | Comparison]:
+    """Each text as what `matching` asks, its key first. No list and an empty
+    one are no filter: models send `[]` for an argument they do not use."""
+    return [_parse_comparison(text) or parse_criterion(text) for text in prop or []]
 
 
 def _link_path(text: str) -> str:
@@ -135,13 +212,22 @@ def _notes(walked: Iterable[Walked]) -> Iterable[tuple[str, _Note]]:
             except OSError:
                 # Closed to us, or gone since the walk: said to be unreadable, where `{}` would pass it for a note
                 # with no property. Not kept, because a permission that comes back moves neither time nor size.
-                yield rel, _Note(0, 0, None, {})
+                yield rel, _Note(0, 0, None, {}, {}, {})
                 continue
             texts: dict[str, frozenset[str]] = {}
+            dates: dict[str, tuple[datetime.datetime, ...]] = {}
+            numbers: dict[str, tuple[int | float, ...]] = {}
             for k, v in (props or {}).items():
                 name = str(k).casefold()
-                texts.setdefault(name, _texts(name, v))
-            kept = _Note(st.st_mtime_ns, st.st_size, props, texts)
+                if name in texts:  # `Due` beside `due`: the first is the note's
+                    continue
+                texts[name] = _texts(name, v)
+                elements = v if isinstance(v, list) else [v]
+                if days := tuple(when for element in elements if (when := _as_date(element)) is not None):
+                    dates[name] = days
+                if amounts := tuple(n for element in elements if (n := _as_number(element)) is not None):
+                    numbers[name] = amounts
+            kept = _Note(st.st_mtime_ns, st.st_size, props, texts, dates, numbers)
             if abs(time.time_ns() - st.st_mtime_ns) > _SETTLED_NS:
                 _MEMO[key] = kept
         yield rel, kept
@@ -166,17 +252,22 @@ class Matched(NamedTuple):
     paths: frozenset[str]
     unknown: list[str]  # keys asked for that no note carries: usually a typo
     unreadable: int
+    uncomparable: int = 0  # notes that carry a key asked by comparison, with no value of the bound's kind
 
 
-def matching(walked: Iterable[Walked], asked: list[tuple[str, str]]) -> Matched:
-    """The notes among `walked` for which every criterion `holds`."""
-    unknown = {key for key, _ in asked}
-    accepted = [(key, _accepted(key, value)) for key, value in asked]
-    paths, unreadable = [], 0
+def matching(walked: Iterable[Walked], asked: list[tuple[str, str] | Comparison]) -> Matched:
+    """The notes among `walked` for which every criterion `holds`, or compares."""
+    keys = [criterion[0] for criterion in asked]
+    unknown = set(keys)
+    compared = [criterion for criterion in asked if isinstance(criterion, Comparison)]
+    accepted = [(c[0], _accepted(c[0], c[1])) for c in asked if not isinstance(c, Comparison)]
+    paths, unreadable, uncomparable = [], 0, 0
     for rel, note in _notes(walked):
         unreadable += note.props is None
+        uncomparable += any(bool(note.texts.get(c.key)) and not _comparable(note, c) for c in compared)
         if unknown:
             unknown -= {key for key in unknown if note.texts.get(key)}
-        if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted):
+        if all(not values.isdisjoint(note.texts.get(key, ())) for key, values in accepted) \
+                and all(_compares(note, c) for c in compared):
             paths.append(rel)
-    return Matched(frozenset(paths), list(dict.fromkeys(key for key, _ in asked if key in unknown)), unreadable)
+    return Matched(frozenset(paths), list(dict.fromkeys(key for key in keys if key in unknown)), unreadable, uncomparable)

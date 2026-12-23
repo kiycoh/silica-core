@@ -94,7 +94,7 @@ out of a `since` listing, still counted in `excluded_dirs`.
 
 `prop` keeps only the notes whose frontmatter carries every `key: value` it
 lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
-prop_unreadable?}`: the criteria as given, how many notes under `folder` pass
+prop_unreadable?, prop_uncomparable?}`: the criteria as given, how many notes under `folder` pass
 them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping or cannot be
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
@@ -116,6 +116,21 @@ pass `cucina` or `cucina/dolci`. `[]` is no filter. A criterion without both
 halves is `bad_argument`. The frontmatter is read from the disk at each call,
 again only for a note whose time or size moved, and is kept in the process, not
 in the index.
+
+A criterion may also compare: `due >= 2026-12-23`, with `<=`, `>=`, `<` or `>`
+in place of the colon and a date (`YYYY-MM-DD`, with or without a time) or a
+number after it. Any other text is read as an equality, so `status: a > b` stays
+one, and `due >= soon` is `bad_argument`; so is `due >= 2026-12`, which is no
+day, while `due >= 2026` is a number and compares with no date. A day holds the
+whole day: `due <= 2026-12-23` passes a value at 18:00 that day. Against a bound
+with a time, a value with none is its midnight. A date with a zone is compared
+as it is written, the zone dropped, so the machine's own zone changes nothing.
+A note's value is a date or a number when YAML reads it as one or the whole text
+does (`"2026-12-23 18:00"`, not `24/10/2025` or `2026-12-23 circa`); `true`,
+`nan` and `inf` are not numbers. A list passes a criterion by any element, and
+another criterion by another. `scope.prop_uncomparable`, absent at zero, counts
+the notes that carry the key with no value of the bound's kind: they pass
+nothing.
 
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
@@ -207,7 +222,7 @@ Reply: `{query, hits: [{path, section, line, version, score, matched_terms, cove
 same_text?: [{path, section}], same_text_count?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
-prop_unknown?, prop_unreadable?}, index}`.
+prop_unknown?, prop_unreadable?, prop_uncomparable?}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index
@@ -230,7 +245,7 @@ prop_unknown?, prop_unreadable?}, index}`.
 
 - `prop` searches only the notes that carry every `key: value` it lists, by
   the rule `silica_files` has, a link by its name and a tag by its ancestors
-  included, and `scope` gains the same four fields. The
+  included, comparisons too, and `scope` gains the same fields. The
   statistics are those of a root holding only these notes, as under an
   allow-list, so `docs`, `terms_absent` and the scores speak of them alone. A
   converted note still names its original and says `source_state`, though a PDF
