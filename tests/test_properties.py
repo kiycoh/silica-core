@@ -229,6 +229,12 @@ def test_a_time_with_a_zone_is_compared_as_it_is_written(tmp_path):
     assert found(tmp_path, "last modified > 9999-12-30") == ["last.md"]
 
 
+def test_of_two_spellings_of_a_key_the_first_is_compared(tmp_path):
+    note(tmp_path / "a.md", "Due: 2026-01-01\ndue: 2027-01-01\nN: 1\nn: 9\nWhen: soon\nwhen: 2026-01-01")
+    assert found(tmp_path, "due < 2026-06-01", "n < 5") == ["a.md"]
+    assert found(tmp_path, "due > 2026-06-01") == found(tmp_path, "n > 5") == found(tmp_path, "when > 2025-01-01") == []
+
+
 def test_a_number_is_compared_as_one(tmp_path):
     values = dict(nine="9", ten="10", text='"10.5"', small="-1e3", yes="true", nan=".nan", inf=".inf", word="ten",
                   huge='"1e999"', digits='"' + "9" * 5000 + '"', nan_text='"nan"', other='"１１"', some="[1, 12, x]",

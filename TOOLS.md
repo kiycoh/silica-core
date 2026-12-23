@@ -94,7 +94,7 @@ out of a `since` listing, still counted in `excluded_dirs`.
 
 `prop` keeps only the notes whose frontmatter carries every `key: value` it
 lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
-prop_unreadable?, prop_uncomparable?}`: the criteria as given, how many notes under `folder` pass
+prop_unreadable?, prop_uncomparable?, prop_hints?}`: the criteria as given, how many notes under `folder` pass
 them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping or cannot be
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
@@ -130,12 +130,19 @@ does (`"2026-12-23 18:00"`, not `24/10/2025` or `2026-12-23 circa`); `true`,
 `nan` and `inf` are not numbers. A list passes a criterion by any element, and
 another criterion by another. `scope.prop_uncomparable`, absent at zero, counts
 the notes that carry the key with no value of the bound's kind: they pass
-nothing.
+nothing. `scope.prop_hints` is there only when a criterion no note passed was
+likely meant otherwise, one line each with what to write instead: a number asked
+of a key that holds dates (`due >= 2026`) or the reverse, a comparison read as a
+key because its date is not `YYYY-MM-DD` and holds a colon (`due >= 24/10/2025
+14:12`), one read as a value (`due: >= 2026-12-23`). A line says which kind a
+key holds, never a value.
 
 `order` lists the notes alone, those `prop` passes when it is given, by the
 date or number each gives a key: `order="due"` from the first, `order="-due"`
-from the last. Each row gains `value`, the one that places it as the note wrote
-it. The kind is the one most of the values are, dates when even. A list is
+from the last. Each row gains `value`, the one that places it as YAML reads it:
+a date with a time gets a `T`, `1_000` is 1000 and an unquoted `18:30` is 1110,
+the number YAML makes of it. The kind is the one most of the notes that pass
+give, dates when even. A list is
 placed by its smallest value, and under `-` by its largest; equal values go by
 path. A note with no value of that kind comes last, by path, both ways, with
 `value: null`, one whose frontmatter cannot be read included. The reply has the
@@ -235,7 +242,7 @@ Reply: `{query, hits: [{path, section, line, version, score, matched_terms, cove
 same_text?: [{path, section}], same_text_count?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
-prop_unknown?, prop_unreadable?, prop_uncomparable?}, index}`.
+prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index

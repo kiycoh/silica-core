@@ -937,7 +937,8 @@ def _prop_scope(prop: list[str] | None, matched: properties.Matched) -> dict:
     A note whose properties cannot be read passes no filter, so it is counted."""
     return {"prop": prop or [], "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
             **({"prop_unreadable": matched.unreadable} if matched.unreadable else {}),
-            **({"prop_uncomparable": matched.uncomparable} if matched.uncomparable else {})}
+            **({"prop_uncomparable": matched.uncomparable} if matched.uncomparable else {}),
+            **({"prop_hints": list(matched.hints)} if matched.hints else {})}
 
 
 def _folder_is_hidden(base: Path, scope: str, allowed: Callable[[str], bool] | None) -> bool:
@@ -1680,11 +1681,12 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     if cut is None and matched is None:  # no date and no properties to ask of these
         entries += [{"path": rel, "status": "failed", "reason": why} for rel, why in unlisted.items()]
     visible = _prop_scope(prop, matched) if matched is not None else {}
+    places: dict[str, Any] = {}
     if matched is not None and order_key:
-        values = properties.in_order(matched.notes, order_key, descending)
-        visible["order_missing"] = sum(value is None for value in values.values())
+        places = properties.in_order(matched.notes, order_key, descending)
+        visible["order_missing"] = sum(place is None for place in places.values())
         rows = {e["path"]: e for e in entries}
-        entries = [{**rows[rel], "value": value} for rel, value in values.items() if rel in rows]
+        entries = [rows[rel] for rel in places if rel in rows]
     counts = Counter(e["status"] for e in entries)
     # The folders the walk did not enter are a count in every listing and rows
     # only under status=excluded: thirteen hidden folders opened every listing
@@ -1698,6 +1700,8 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     except ValueError:
         return _error("bad_argument", "cursor must be the next_cursor of a previous reply")
     page = entries[offset:offset + limit]
+    if matched is not None and order_key:
+        page = [{**e, "value": properties.written(matched.notes[e["path"]], order_key, places[e["path"]])} for e in page]
     truncated = offset + limit < len(entries)
     return {"root": str(root), **({"scope": visible} if matched is not None else {}),
             "total": len(entries), "files": page,
