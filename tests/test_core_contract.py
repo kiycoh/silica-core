@@ -99,8 +99,11 @@ def test_pdf_is_indexed_by_page_from_its_text_layer(root, tmp_path):
     assert root.read("docs/wisckey.pdf", section="p. 9")["error"]["code"] == "not_found"
     assert root.read("docs/wisckey.pdf", expect_version="0" * 12)["error"]["code"] == "changed"
 
-    # a `.md` beside the PDF is the note: the sidecar is indexed, the PDF is not
+    # a note about the PDF leaves it indexed; its conversion is indexed in its place
     (tmp_path / "docs" / "wisckey.md").write_text("# WiscKey\n\nSee [[lsm]].\n", encoding="utf-8")
+    root.build_index()
+    assert {f["path"]: f for f in root.files()["files"]}["docs/wisckey.pdf"]["status"] == "indexed"
+    (tmp_path / "docs" / "wisckey.md").write_text(f"---\nsource_sha256: {'ab' * 32}\n---\n# WiscKey\n\nConverted.\n", encoding="utf-8")
     root.build_index()
     by = {f["path"]: f for f in root.files()["files"]}
     assert by["docs/wisckey.pdf"]["status"] == "excluded"
