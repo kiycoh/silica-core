@@ -146,6 +146,7 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
     import mcp.types as types
     from mcp.server.lowlevel import Server
 
+    from silica_core import core
     from silica_core.config import CONFIG
 
     tools = exposed_tools(extended)
@@ -173,7 +174,8 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
             raise ValueError(f"Unknown tool: {name}")
         if (refused := gate()) is not None:
             return [types.TextContent(type="text", text=refused)]
-        out = await anyio.to_thread.run_sync(lambda: t.run(**(arguments or {})))
+        with core.answering():
+            out = await anyio.to_thread.run_sync(lambda: t.run(**(arguments or {})))
         return [types.TextContent(type="text", text=out)]
 
     return server
@@ -182,12 +184,18 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
 def configure_retrieval(retrieval: str):
     """`lexical` serves whatever the environment configured; `local-hybrid`
     binds a model of this machine's and starts the warm-up, so the first question
-    of a session usually lands on a built index. Returns the warm-up thread."""
-    from silica_core import embeddings, models
+    of a session usually lands on a built index. Returns the warm-up thread.
+    The notes' properties, for the hint a search carries, are gathered apart: at once
+    without a warm-up, or by it once the vectors are loaded, which they would hold back
+    (0.5 s became 1.3 on 5,451 notes, 2026-12-23)."""
+    from silica_core import core, embeddings, models
 
     embeddings.set_retrieval(retrieval)
     models.use_installed(embedder=retrieval == "local-hybrid")  # before the warm-up, which waits for the embedder it finds
-    return embeddings.warm_up() if retrieval == "local-hybrid" else None
+    if retrieval == "local-hybrid":
+        return embeddings.warm_up()
+    core.gather_properties_apart()
+    return None
 
 
 def run_mcp(extended: bool = False, retrieval: str = "lexical") -> int:

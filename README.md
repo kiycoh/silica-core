@@ -176,6 +176,7 @@ Both tools take `prop`, a list of `key: value` read in the notes' frontmatter
 ```
 silica_files(prop=["status: open"])
 silica_search("payment terms", prop=["type: contract", "company: [[Acme]]"])
+silica_files(prop=["due >= 2026-12-23"], order="due")   # a date or a number, closest first; "-due" turns it round
 ```
 
 A note passes when it carries all of them. Case is ignored, quotes around the

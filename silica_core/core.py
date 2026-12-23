@@ -23,7 +23,7 @@ import time
 import zlib
 from collections import Counter, OrderedDict
 from pathlib import Path
-from typing import Annotated, Any, Callable, Iterator, NamedTuple, Protocol
+from typing import Annotated, Any, Callable, Iterator, NamedTuple, Protocol, TypeVar
 
 import orjson
 import yaml
@@ -1021,8 +1021,17 @@ def _strings_under(folder: str, within: list[str] | None):
 
 def _run_properties(folder: str = "", within: list[str] | None = None) -> dict:
     """`Engine.properties`: what every note the walk admits says of itself, now."""
-    return properties.read_map((rel, full, st) for rel, full in _strings_under(folder, within)
-                               if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
+    return properties.read_map(_walked_notes(folder, within))
+
+
+def _run_vocabulary(folder: str = "", within: list[str] | None = None) -> dict:
+    """`Engine.vocabulary`: the keys of the notes the walk admits, now."""
+    return properties.vocabulary(properties.read_notes(_walked_notes(folder, within)), links_reach=not folder.strip())
+
+
+def _walked_notes(folder: str, within: list[str] | None) -> Iterator[properties.Walked]:
+    return ((rel, full, st) for rel, full in _strings_under(folder, within)
+            if full is not None and rel.lower().endswith(".md") and (st := _stat(full)) is not None)
 
 
 # What a path deleted since its folder was listed answers; any other error leaves it there, out of sight.
@@ -1043,8 +1052,10 @@ def _prop_scope(prop: list[str] | None, matched: properties.Matched) -> dict:
     """What a reply under `prop` says of it, counted after the allow-list: a
     key or a number from outside would tell of notes the caller may not see.
     A note whose properties cannot be read passes no filter, so it is counted."""
-    return {"prop": prop, "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
-            **({"prop_unreadable": matched.unreadable} if matched.unreadable else {})}
+    return {"prop": prop or [], "prop_docs": len(matched.paths), "prop_unknown": matched.unknown,
+            **({"prop_unreadable": matched.unreadable} if matched.unreadable else {}),
+            **({"prop_uncomparable": matched.uncomparable} if matched.uncomparable else {}),
+            **({"prop_hints": list(matched.hints)} if matched.hints else {})}
 
 
 def _folder_is_hidden(base: Path, scope: str, allowed: Callable[[str], bool] | None) -> bool:
@@ -1647,14 +1658,129 @@ def _stem(rel: str) -> str:
 # 1. files
 # ---------------------------------------------------------------------------
 
-_PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`; case is ignored, and a "
-         "list matches by any element. `scope.prop_unknown` in the reply names the keys no note carries")
+_PROP = ("Only the notes whose frontmatter carries every `key: value` here, e.g. `status: open`, or compares as "
+         "`due >= 2026-12-23` (<=, >=, <, >; a date or a number); case is ignored, and a list matches by any element. "
+         "`silica_files(order=\"due\")` lists them in that order. `scope.prop_unknown` in the reply names the keys no note carries")
 
 
-def _bad_prop(prop: list[str] | None) -> dict | None:
-    """The tools' answer to a criterion `Engine` raises on."""
+T = TypeVar("T")
+_TALLY: tuple[Path, properties.Tally] | None = None  # of this root, once gathered
+_FAILED_AT: float | None = None  # when the last gathering failed, by `_now`
+_GATHER_AGAIN = 60  # seconds after which a search or a listing starts a failed one again
+_now = time.monotonic
+_GATHERING, _TALLYING = threading.Lock(), threading.Lock()  # one gathers at a time; one brings it up to date
+
+
+_IN_FLIGHT, _COUNTING, _NO_CALL = 0, threading.Lock(), threading.Event()  # a server's calls, and the event while there are none
+_NO_CALL.set()
+_LAST_CALL = 0.0  # when the last one was answered, or the gathering asked for
+_QUIET = 0.25  # seconds without a call before the gathering goes on: the reply is still to be written, and the next call may follow
+
+
+@contextlib.contextmanager
+def answering() -> Iterator[None]:
+    """Around a server's call: the gathering stands still until none is being answered."""
+    global _IN_FLIGHT, _LAST_CALL
+    with _COUNTING:
+        _IN_FLIGHT += 1
+        _NO_CALL.clear()
+    try:
+        yield
+    finally:
+        with _COUNTING:
+            _IN_FLIGHT -= 1
+            _LAST_CALL = time.monotonic()
+            if not _IN_FLIGHT:
+                _NO_CALL.set()
+
+
+def _give_way() -> None:
+    _NO_CALL.wait()
+    while (rest := _LAST_CALL + _QUIET - time.monotonic()) > 0:
+        time.sleep(rest)
+        _NO_CALL.wait()
+
+
+def gather_properties() -> None:
+    """Reads the notes' properties for the hint a search carries and for a
+    listing, unless they are: over a second on 5,451 notes nobody read yet
+    (2026-12-23). The server's start does it and neither waits for it: it stops
+    before each note while a call is being answered (`answering`)."""
+    global _TALLY, _FAILED_AT
+    with _GATHERING:
+        root = _root()
+        if _TALLY is not None and _TALLY[0] == root:
+            return
+        walked: list[properties.Walked] = []
+        unlisted: dict[str, str] = {}
+        try:
+            _give_way()
+            live, _unextracted = _inventory(walked=walked, unlisted=unlisted)
+            places = {at[0]: at for at in walked}
+
+            def where(rel: str) -> properties.Walked | None:
+                _give_way()
+                return places.get(rel)
+
+            tally = properties.Tally()
+            tally.update(_without_refused(live, unlisted), where)
+        except Exception:
+            _FAILED_AT = _now()
+            raise
+        _TALLY, _FAILED_AT = (root, tally), None
+
+
+def gather_properties_apart() -> None:
+    global _LAST_CALL
+    _LAST_CALL = time.monotonic()
+    threading.Thread(target=gather_properties, name="silica-properties", daemon=True).start()
+
+
+def _without_refused(live: dict[str, float], unlisted: dict[str, str]) -> dict[str, float]:
+    """`live` without what the system refused, which the index still holds."""
+    refused = _refused(live, unlisted)
+    return {rel: mtime for rel, mtime in live.items() if rel not in refused} if refused else live
+
+
+def _from_tally(seen: dict[str, float], folder: str, tell: Callable[[properties.Tally], T]) -> T | None:
+    """What `tell` makes of the gathered properties, once they are of the notes
+    this call walked, `seen`, under `folder`; None while nobody has gathered
+    them. The notes changed since are read here, as many as a search refreshes
+    of the index; more are gathered anew apart, and this is None until they are.
+    A failure is logged and never the call's: it asked for something else."""
+    global _TALLY, _FAILED_AT
+    kept = _TALLY
+    if kept is None and _FAILED_AT is not None and _now() - _FAILED_AT >= _GATHER_AGAIN:
+        _FAILED_AT = None  # one call starts it, not each until it ends
+        gather_properties_apart()
+    if kept is None or kept[0] != _root() or not _TALLYING.acquire(blocking=False):
+        return None
+    try:
+        root, tally = kept
+        if len(tally.changed(seen, folder)) > STALE_BUDGET:
+            _TALLY = None
+            gather_properties_apart()
+            return None
+
+        def where(rel: str) -> properties.Walked | None:
+            full = str(root / rel)
+            return None if (st := _stat(full)) is None else (rel, full, st)
+
+        tally.update(seen, where, folder)
+        return tell(tally)
+    except Exception:
+        _TALLY, _FAILED_AT = None, _now()  # it may be half brought up to date
+        logging.getLogger(__name__).warning("the notes' properties are not told", exc_info=True)
+        return None
+    finally:
+        _TALLYING.release()
+
+
+def _bad_prop(prop: list[str] | None, order: str = "") -> dict | None:
+    """The tools' answer to a criterion or an order `Engine` raises on."""
     try:
         properties.parse_criteria(prop)
+        properties.parse_order(order)
     except ValueError as e:
         return _error("bad_argument", str(e))
     return None
@@ -1668,6 +1794,7 @@ def silica_files(
     cursor: Annotated[str, Field(description="`next_cursor` from the previous page")] = "",
     since: Annotated[str, Field(description="Only files modified after this time, ISO 8601 (2026-11-04, 2026-11-04T09:30, with or without an offset; local time without): what changed since a session you remember. Each row then carries `modified`; deletions are not listed")] = "",
     prop: Annotated[list[str] | None, Field(description=_PROP)] = None,
+    order: Annotated[str, Field(description="Only the notes, by this property's date or number: `due`, or `-due` from the last. Each row carries `value`; notes with none come last")] = "",
 ) -> dict:
     """Ask what the index could see before trusting a search or calling
     absence. Inventory of the root and what the index did with each file: `indexed`
@@ -1683,20 +1810,25 @@ def silica_files(
     root. `unread_pages` on a PDF or its `.md` names the pages that are a scan
     or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
-    ever indexed: an empty listing there is not "no files"."""
-    return _bad_prop(prop) or _run_files(folder, status, limit, cursor, since, prop=prop)
+    ever indexed: an empty listing there is not "no files". `properties`, on the
+    first page once a server has gathered it, names what `prop` and `order` can ask for: the keys the folder's
+    notes carry, with their kind and values."""
+    return _bad_prop(prop, order) or _run_files(folder, status, limit, cursor, since, prop=prop, order=order, tell_properties=True)
 
 def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str = "", since: str = "",
-               within: list[str] | None = None, prop: list[str] | None = None) -> dict:
+               within: list[str] | None = None, prop: list[str] | None = None, order: str = "",
+               tell_properties: bool = False) -> dict:
     """`silica_files` with an allow-list. Kept apart so the MCP tool's schema
     never shows `within`: the list is a caller's permission boundary, not a
     model's choice. Under it the reply is that of a root holding only the
     admitted files: the walk never yields the rest, so no row, count, total
     or cursor is computed from them. Under `prop` too, for the notes that
-    carry it."""
+    carry it, and under `order`, for the notes. `tell_properties` is the
+    tool's: a host that lists often would pay for a field it does not read."""
     from silica_core.sources.convert import DOC_EXTS, IMG_EXTS, page_list, page_ranges
 
     asked = properties.parse_criteria(prop)
+    order_key, descending = properties.parse_order(order)
     allowed = _admission(within)
     root = _root()
     try:
@@ -1731,8 +1863,13 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     excluded_dirs = 0
     unlisted: dict[str, str] = {}
     walked = [(rel, full, None if full is None else _stat(full, rel, unlisted)) for rel, full in _walk(base, allowed, unlisted)]
-    matched = properties.matching(((rel, full, st) for rel, full, st in walked if full is not None and st is not None),
-                                  asked) if asked else None
+    notes = properties.read_notes((rel, full, st) for rel, full, st in walked if full is not None and st is not None) \
+        if asked or order_key else {}
+    matched = properties.matching(notes, asked, order_key) if asked or order_key else None
+    told = None
+    if tell_properties and not cursor:
+        times = {rel: st.st_mtime for rel, full, st in walked if full is not None and st is not None and rel.lower().endswith(".md")}
+        told = _from_tally(times, scope, lambda tally: tally.vocabulary(scope))
     for rel, full, st in walked:
         if matched is not None and rel not in matched.paths:
             continue
@@ -1807,6 +1944,13 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
         entries.append(row)
     if cut is None and matched is None:  # no date and no properties to ask of these
         entries += [{"path": rel, "status": "failed", "reason": why} for rel, why in unlisted.items()]
+    visible = _prop_scope(prop, matched) if matched is not None else {}
+    places: dict[str, Any] = {}
+    if matched is not None and order_key:
+        places = properties.in_order(matched.notes, order_key, descending)
+        visible["order_missing"] = sum(place is None for place in places.values())
+        rows = {e["path"]: e for e in entries}
+        entries = [rows[rel] for rel in places if rel in rows]
     counts = Counter(e["status"] for e in entries)
     # The folders the walk did not enter are a count in every listing and rows
     # only under status=excluded: thirteen hidden folders opened every listing
@@ -1820,8 +1964,11 @@ def _run_files(folder: str = "", status: str = "", limit: int = 200, cursor: str
     except ValueError:
         return _error("bad_argument", "cursor must be the next_cursor of a previous reply")
     page = entries[offset:offset + limit]
+    if matched is not None and order_key:
+        page = [{**e, "value": properties.written(matched.notes[e["path"]], order_key, places[e["path"]])} for e in page]
     truncated = offset + limit < len(entries)
-    return {"root": str(root), **({"scope": _prop_scope(prop, matched)} if matched is not None else {}),
+    return {"root": str(root), **({"scope": visible} if matched is not None else {}),
+            **({"properties": told} if told else {}),  # before the rows, which can be 200
             "total": len(entries), "files": page,
             "counts": {k: counts.get(k, 0) for k in ("indexed", "changed", "excluded", "failed", "unconverted")},
             **({"unread_pages": {"files": len(partly), "pages": sum(partly.values())}} if partly else {}),
@@ -2072,15 +2219,16 @@ def silica_search(
     found carries `dense` and coverage 0. In a source tree a hit's `section`
     is the symbol, `span` its lines, and `silica_read(path,
     section=<symbol>)` serves its body."""
-    return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop)
+    return _bad_prop(prop) or _run_search(query, folder, k, per_doc, width, queries, exclude, prop=prop, tell_properties=True)
 
 
 def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = None, width: int = 600,
                 queries: list[str] | None = None, exclude: list[str] | None = None,
-                within: list[str] | None = None, prop: list[str] | None = None) -> dict:
+                within: list[str] | None = None, prop: list[str] | None = None, tell_properties: bool = False) -> dict:
     """`silica_search` with an allow-list. Kept apart so the MCP tool's
     schema, which the agent pins, never shows `within`: the list is a
-    caller's permission boundary, not a model's choice."""
+    caller's permission boundary, not a model's choice. `tell_properties` is
+    the tool's, which has no list: the hint is of the whole root's notes."""
     asked = properties.parse_criteria(prop)
     allowed = _admission(within)
     scope = ""
@@ -2111,12 +2259,18 @@ def _run_search(query: str, folder: str = "", k: int = 5, per_doc: int | None = 
     while index_state(live=live)["state"] == "cold" and embeddings.warmup_state()["state"] == "warming":
         embeddings.wait_lexical(0.5)
     # before the lock too: the first filter of a process reads every note
-    matched = properties.matching((w for w in walked if _paths.in_folder(w[0], scope)), asked) if asked else None
+    notes = properties.read_notes(w for w in walked if _paths.in_folder(w[0], scope)) if asked else {}
+    matched = properties.matching(notes, asked) if asked else None
     with _STORE_RW:
         reply = _search(query, scope, k, per_doc, width, queries, live, unextracted, _refused(live, unlisted), exclude, within,
                         None if matched is None else matched.paths)
     if matched is not None:
         reply["scope"].update(_prop_scope(prop, matched))
+        if matched.barren:
+            reply["scope"]["prop_values"] = properties.values_of(notes, matched.barren)
+    elif tell_properties and (
+            hint := _from_tally(_without_refused(live, unlisted), "", lambda tally: tally.hint(scope))):
+        reply["scope"]["properties"] = hint
     return reply
 
 

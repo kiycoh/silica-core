@@ -37,7 +37,7 @@ it yet; the refactor is done when it does and the acceptance checks pass.
 
 ## 1. `silica_files` — inventory and index state
 
-`silica_files(folder="", status="", limit=200, cursor="", since="", prop=[])`
+`silica_files(folder="", status="", limit=200, cursor="", since="", prop=[], order="")`
 
 Lists what is under the root and what the index did with it. A file has
 exactly one `status`:
@@ -50,8 +50,8 @@ exactly one `status`:
 | `failed` | read or conversion failed, or the system refused to list a folder (its path ends in `/`, and only `status="failed"` shows the row; the counts have it) or to say anything of a file; `reason` says why |
 | `unconverted` | a PDF whose text layer the index could not read (a scan, an encrypted or broken file), or another binary source with no extracted text yet; `reason` says which |
 
-Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?}],
-counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs,
+Reply: `{root, total, files: [{path, bytes, status, reason?, source?, source_state?, unread_pages?, modified?, value?}],
+counts: {indexed, changed, excluded, failed, unconverted}, unread_pages?: {files, pages}, excluded_dirs, properties?,
 truncated, next_cursor, index}`.
 
 A PDF with text can still hold a page that is a scan, as a notice of service
@@ -94,16 +94,105 @@ out of a `since` listing, still counted in `excluded_dirs`.
 
 `prop` keeps only the notes whose frontmatter carries every `key: value` it
 lists, and the reply gains `scope: {prop, prop_docs, prop_unknown,
-prop_unreadable?}`: the criteria as given, how many notes under `folder` pass
-them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping or cannot be
+prop_unreadable?, prop_uncomparable?, prop_hints?}`: the criteria as given, how many notes under `folder` pass
+them (before `status` and `since`), the keys that no note there carries, and how many notes have a frontmatter that is no mapping, nests over
+200 levels, writes out over a million characters by its aliases, or cannot be
 opened, absent when none has. Key and value are compared without case, quotes
 around the value are dropped, a list passes by any element, an empty value is
 no value. Every number of the listing is then of the notes that pass: no row
-for a PDF, a source file or a folder not entered. An unquoted `[[link]]` is a
-list inside a list to YAML and matches nothing. `[]` is no filter. A criterion
-without both halves is `bad_argument`. The frontmatter is read from the disk at
-each call, again only for a note whose time or size moved, and is kept in the
-process, not in the index.
+for a PDF, a source file or a folder not entered. A value that is a link is
+found by its name and by its path: `"[[People/Mario Rossi|Mario]]"` passes
+`people: Mario Rossi`, `people: [[Mario Rossi]]` and `people: [[People/Mario
+Rossi]]`, not `people: [[Clients/Mario Rossi]]`; a path asked for does not pass
+a note that wrote `[[Mario Rossi]]` alone. A name is compared as text and
+looked up nowhere, so two notes of one name in two folders both answer to it. A
+link inside a longer text is that text. A link written without quotes is a list
+in a list to YAML, as an item `- [x]` is, and both are read as a link to `x`;
+one with a folder is then found by its whole path and not by its name, since `-
+[1/2]` is the same value. One with a comma or with `: ` inside (`[[Nota:
+due]]`) is no text to YAML and is found by neither. Under `tags` and `tag` a
+value is found by any of its first 16 ancestors too, and a `#` before it is
+dropped: `tags: cucina` passes `cucina/spezie`, `tags: cucina/spezie` does not
+pass `cucina` or `cucina/dolci`. `[]` is no filter. A criterion without both
+halves is `bad_argument`. The frontmatter is read from the disk at each call,
+again only for a note whose time or size moved, and is kept in the process, not
+in the index.
+
+A criterion may also compare: `due >= 2026-12-23`, with `<=`, `>=`, `<` or `>`
+in place of the colon and a date (`YYYY-MM-DD`, with or without a time) or a
+number after it. Any other text is read as an equality, so `status: a > b` stays
+one, and `due >= soon` is `bad_argument`; so is `due >= 2026-12`, which is no
+day, while `due >= 2026` is a number and compares with no date. A day holds the
+whole day: `due <= 2026-12-23` passes a value at 18:00 that day. Against a bound
+with a time, a value with none is its midnight. A date with a zone is compared
+as it is written, the zone dropped, so the machine's own zone changes nothing.
+A note's value is a date or a number when YAML reads it as one or the whole text
+does (`"2026-12-23 18:00"`, not `24/10/2025` or `2026-12-23 circa`); `true`,
+`nan` and `inf` are not numbers. A list passes a criterion by any element, and
+another criterion by another. `scope.prop_uncomparable`, absent at zero, counts
+the notes that carry the key with no value of the bound's kind: they pass
+nothing. `scope.prop_hints` is there only when a criterion no note passed was
+likely meant otherwise, one line each with what to write instead: a number asked
+of a key that holds dates (`due >= 2026`) or the reverse, a comparison read as a
+key because its date is not `YYYY-MM-DD` and holds a colon (`due >= 24/10/2025
+14:12`), one read as a value (`due: >= 2026-12-23`). A line says which kind a
+key holds, never a value.
+
+`order` lists the notes alone, those `prop` passes when it is given, by the
+date or number each gives a key: `order="due"` from the first, `order="-due"`
+from the last. Each row gains `value`, the one that places it as YAML reads it:
+a date with a time gets a `T`, `1_000` is 1000 and an unquoted `18:30` is 1110,
+the number YAML makes of it. The kind is the one most of the notes that pass
+give, dates when even. A list is
+placed by its smallest value, and under `-` by its largest; equal values go by
+path. A note with no value of that kind comes last, by path, both ways, with
+`value: null`, one whose frontmatter cannot be read included. The reply has the
+`scope` of `prop`, with `order_missing`, how many those are: as `prop_docs`, of
+the folder, before `status` and `since`. A key no note carries is in
+`prop_unknown` and is no error. `cursor` counts rows of the ordered list as it
+is at each call: send the same `order`, `prop`, `folder`, `status` and `since`
+with it, and a value changed between two pages can repeat a row or skip one.
+
+`properties` says what `prop` and `order` can ask for: the keys the notes under
+`folder` carry. It is on the first page of a listing (no `cursor`) of a folder
+where a note has one, and speaks of the whole folder whatever `prop`, `status`
+or `since` leave in the rows. No listing waits for it: an MCP server gathers it
+in the background as it starts and reads again the notes whose time moved, and a
+listing asked before it is ready, or after more than 50 notes changed at once or
+a reading that failed, goes without. So its absence does not say that no note has a property. The
+command line's listing never has it.
+
+```
+{"notes": 2170, "with_properties": 1432, "unreadable": 2, "keys": [
+  {"key": "type", "kind": "text", "notes": 412, "values": [["Person", 31], ["Company", 12]], "more": 0},
+  {"key": "title", "kind": "text", "notes": 400, "distinct": 398},
+  {"key": "due", "kind": "mixed", "notes": 58, "kinds": {"date": 57, "text": 1}, "min": "2026-01-10", "max": "2027-03-01", "distinct": 44},
+  {"key": "start", "kind": "date", "notes": 50, "min": "2026-01-10", "max": "2027-03-01"},
+  {"key": "people", "kind": "link", "notes": 40, "to": {"Person": 13, "": 1}, "values": [["Mario Rossi", 9]], "more": 13}],
+ "more_keys": 6}
+```
+
+- Keys go by the notes that carry them, 40 at most; `more_keys` is how many are
+  left out. An empty value is no value, as in `prop`.
+- `kind` is `date`, `number` or `link` when every value is one, `text` when none
+  is, `mixed` otherwise. `kinds` then counts the values of each, a list being
+  each of its elements; a mapping is counted there and never listed.
+- `values` are texts and count notes, commonest first, for a key with at most 20;
+  above that `distinct` says how many there are. Texts that differ in case are
+  one value, and so are a tag with its `#` and without. A link is given by its
+  name, or by its whole path when it was written without quotes and has a
+  folder. `prop` with the text as shown finds at least the notes counted: more
+  for a tag that others sit under. Dates and numbers give `min` and `max`, and
+  so does a mixed key when the kind `order` goes by is over half of its values.
+- `to`, for a key whose values are links in the most part and with no `folder`,
+  counts the distinct names linked, not the notes that link, by the `type` of
+  the notes so named, `""` for no note or no type. A name of several notes counts
+  under each of their types.
+- At most 4,096 characters as JSON. Over that, first the texts longer than 40
+  characters are cut to 40, a `…` last, and `cut` counts those shown; then the
+  values: each key keeps one, and the first keys as many more as there is room
+  for, `more` and `to_more` (types) counting the rest. Past that no key has any,
+  and then the last keys go. A text that was cut finds nothing in `prop`.
 
 `<root>/.silicaignore` is what the index should not search, as distinct
 from what git should not commit (`.gitignore` is deliberately not read: a
@@ -223,7 +312,7 @@ Reply: `{query, hits: [{path, section, line, version, score, matched_terms, cove
 same_text?: [{path, section}], same_text_count?}],
 documents: [{path, score, matched_terms, coverage, parts?}], candidates, unseen?, excluded?, terms_absent, terms_near?,
 terms_absent_in_scope?, scope: {folder, docs, unconverted, failed, unread_pages?: {files, pages}, prop?, prop_docs?,
-prop_unknown?, prop_unreadable?}, index}`.
+prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, properties?}, index}`.
 
 - `scope` says what the search could see: the documents indexed under
   `folder` (the whole root when empty) and how many files there the index
@@ -245,13 +334,47 @@ prop_unknown?, prop_unreadable?}, index}`.
   corpus.
 
 - `prop` searches only the notes that carry every `key: value` it lists, by
-  the rule `silica_files` has, and `scope` gains the same four fields. The
+  the rule `silica_files` has, a link by its name and a tag by its ancestors
+  included, comparisons too, and `scope` gains the same fields. The
   statistics are those of a root holding only these notes, as under an
   allow-list, so `docs`, `terms_absent` and the scores speak of them alone. A
   converted note still names its original and says `source_state`, though a PDF
   itself passes no filter. Cost on 2,170 notes: 2 to 8 ms over the 16 to 23 of
   the same search without it, and 0.2 s once in a process (2026-12-13). A
   property of the note that lists a cut book's parts does not reach the parts.
+- `scope.prop_values` is there only when a criterion that no note passed names a
+  key that notes here carry: that key as `properties` of a listing has it, with
+  its values or its range and no `to`. Each such criterion gets one answer: a
+  line in `prop_hints` when it was likely meant otherwise, its key in
+  `prop_unknown` when no note carries it, its key's values otherwise.
+- `scope.properties` is there when no `prop` was sent and the notes under
+  `folder` carry a key worth asking by: in 3 notes or more, and a date, a
+  number or a link in all or over half of its values, or else a text of at most
+  12 values. One line a key, those most notes carry first, with its kind and no
+  value of it:
+
+  ```
+  ["type (text, 3 values): 412 notes", "last modified (date 3,629, text 362): 3,991 notes",
+   "people (link): 40 notes", "narrow with prop=[\"key: value\", \"last modified >= 2026-12-23\"]; in order: silica_files(prop=[...], order=\"last modified\"); more keys in silica_files()"]
+  ```
+
+  At most 6 keys and 600 characters as JSON; the last line names the calls, by a
+  key that is mostly dates or numbers when one is named, and says which listing
+  has more keys, of the folder when one is asked. An MCP server gathers them in
+  the background as it starts, after the vectors it has are loaded, and only
+  between calls: it stands still while one is being answered and until 0.25 s
+  have passed without one. On 5,451 notes the hint is there at the third or
+  fourth call when they come a second apart, and not while they come with no
+  pause. A search then reads the notes whose time moved since, up to the 50 it
+  refreshes of the index. An edit that leaves a note's time as it was is not
+  seen, as the index does not see it.
+
+  Its absence does not say that the notes have no properties. It is absent while
+  the server gathers them, at its start and again after more than 50 notes
+  changed at once; when reading them failed, which the server logs and a search
+  or a listing starts again after a minute; while another search brings them up
+  to date; when no key is worth naming; under `prop`; outside a server, as in the
+  command line and `Engine.search`. The `properties` of a listing come from the same gathering.
 
 - `exclude` takes the paths already read: their documents leave the
   ranking before the cut, so the hits and `documents` are the next best, and
@@ -649,7 +772,10 @@ beyond the built-in PDF text layer.
 one root. `search`, `read` and `files` return the payloads of the tools above;
 `properties(folder)` gives `{props: {path: {key: value}}, unreadable, notes}`,
 every note's frontmatter as it is on disk now, which `prop` on `search` and
-`files` filters on; there a criterion without both halves raises `ValueError`.
+`files` filters on; there what the tools answer `bad_argument` to in `prop` and
+`order` raises `ValueError`. `vocabulary(folder)` gives the `properties` of a
+listing, reading every note itself when it has not: 1.3 s for the first of a
+process on 5,451 notes, 0.3 s after an edit. `files` does not carry it.
 `walk(folder)` lists the walk every tool starts from, `unreadable(folder)` the
 `failed` and `unconverted` rows alone, `version_of(path)` the `version` a read
 would serve (or None), `document_text(path)` the text the index reads with a
