@@ -13,10 +13,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
 import sys
-from typing import Any
+from typing import Any, cast
 
 CORE_TOOLS = (
     "silica_files",
@@ -143,6 +144,7 @@ NOT_A_ROOT = (" This folder is not a silica root: every tool replies not_initial
 
 def make_server(extended: bool = False, retrieval: str = "lexical"):
     import anyio
+    import anyio.lowlevel
     import mcp.types as types
     from mcp.server.lowlevel import Server
 
@@ -176,6 +178,9 @@ def make_server(extended: bool = False, retrieval: str = "lexical"):
             return [types.TextContent(type="text", text=refused)]
         with core.answering():
             out = await anyio.to_thread.run_sync(lambda: t.run(**(arguments or {})))
+        # A cancelled call runs to its end in its thread, and what it put in the index stays. The library has answered
+        # it by then, and up to mcp 1.30.0 a second answer ended the server: this raises, and it sends none.
+        await anyio.lowlevel.checkpoint_if_cancelled()
         return [types.TextContent(type="text", text=out)]
 
     return server
@@ -219,8 +224,29 @@ def run_mcp(extended: bool = False, retrieval: str = "lexical") -> int:
         # asyncio's own handler wakes the loop. Windows' loop refuses one, and wakes by itself.
         with contextlib.suppress(NotImplementedError):
             asyncio.get_running_loop().add_signal_handler(signal.SIGINT, stop)
-        async with stdio_server() as (read, write):
-            await server.run(read, write, server.create_initialization_options())
+        # A reply waits for a slow client here and not in its call, where a cancellation would interrupt it and, up to
+        # mcp 1.30.0, end the server. No limit: there are as many as calls, and each is made already.
+        replies, made = anyio.create_memory_object_stream[Any](math.inf)
+
+        class Replies:
+            """The stream's own `send` lets the loop turn once before it writes, and a cancellation in that turn ends the server too."""
+            async def send(self, reply: Any) -> None:
+                replies.send_nowait(reply)
+
+            async def __aenter__(self) -> Replies:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                replies.close()
+
+        async def write_replies() -> None:
+            async with made, write:
+                async for reply in made:
+                    await write.send(reply)
+
+        async with stdio_server() as (read, write), anyio.create_task_group() as writing:
+            writing.start_soon(write_replies)
+            await server.run(read, cast(Any, Replies()), server.create_initialization_options())
 
     print(f"silica-core mcp: serving {n} tools on stdio, waiting for a client (Ctrl+C to stop)", file=sys.stderr)
     signal.signal(signal.SIGINT, stop)  # until the loop runs
