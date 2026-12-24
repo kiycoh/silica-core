@@ -877,7 +877,9 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
     by pruning the folders no entry can reach.
 
     `unlisted` is filled with each folder the system would not list and why,
-    "./" for the root: `os.walk` alone passes one over as if it were empty."""
+    "./" for the root: `os.walk` alone passes one over as if it were empty.
+    And with each file and folder whose name is not text, which is not yielded:
+    one such name stopped the whole build until 2026-12-24."""
     root = _root()
     root_s = str(root)
     skip = _paths.ignore_path_matcher(root)
@@ -890,6 +892,17 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
         if allowed is None or rel == "./" or allowed(rel):
             unlisted[rel] = e.strerror or str(e)
 
+    def left_out(rel: str) -> bool:
+        if _paths.is_text(rel):
+            return False
+        name = rel.rstrip("/")
+        # Nothing is said of a hidden or an ignored one, which was not going to be read.
+        hidden = name.rsplit("/", 1)[-1].startswith(".") or skip(name)
+        if unlisted is not None and not hidden and (allowed is None or allowed(rel)):
+            # Its odd bytes as \xe9 and not one sign for them all, which would give two files one name.
+            unlisted[os.fsencode(rel).decode(errors="backslashreplace")] = "its name is not valid UTF-8: rename it"
+        return True
+
     for dirpath, dirnames, filenames in os.walk(base or root, onerror=failed):
         here = os.path.join(dirpath, "")
         rel_dir = os.path.relpath(dirpath, root_s).replace(os.sep, "/")
@@ -897,6 +910,8 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
         keep = []
         for d in sorted(dirnames):
             rel = prefix + d
+            if left_out(rel + "/"):
+                continue
             if d.startswith(".") or skip(rel):
                 if allowed is None or allowed(rel + "/"):
                     yield rel + "/", None
@@ -907,6 +922,8 @@ def _walk_strings(base: Path | None = None, allowed: Callable[[str], bool] | Non
             if name.startswith("."):
                 continue
             rel = prefix + name
+            if left_out(rel):
+                continue
             if allowed is None or allowed(rel):
                 yield rel, (None if skip(rel) else here + name)
 

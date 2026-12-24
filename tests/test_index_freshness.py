@@ -6,7 +6,9 @@ disk when it is interrupted, and what `.silicaignore` hides from the index."""
 from __future__ import annotations
 
 import errno
+import json
 import os
+import sys
 import types
 
 import orjson
@@ -268,3 +270,29 @@ def test_an_interrupted_build_of_code_resumes_where_it_stopped(root, tmp_path, m
     with pytest.raises(KeyboardInterrupt):
         root.build_index()
     assert {"z0.py", "z1.py"} <= set(orjson.loads((tmp_path / ".idx" / "stamps.json").read_bytes())["stamps"])
+
+
+@pytest.mark.skipif(os.name == "nt" or sys.platform == "darwin", reason="the system refuses such a name itself")
+def test_a_name_that_is_not_text_is_left_out_and_said(root, tmp_path):
+    """The bytes of another encoding, as an old zip leaves them: the build stopped at the first such
+    file, whose name no index can hold, and the folder was never searched."""
+    from silica_core.driver.fs_backend import ObsidianFSBackend
+    from silica_core.kernel.recall.paths import first_source_file
+
+    here = os.fsencode(tmp_path)
+    for folder in (b"/d\xe9j\xe0", b"/.hid\xe9"):
+        os.mkdir(here + folder)
+    for name in (b"/caf\xe9.md", b"/caf\xe8.md", b"/caf\xe9.pdf", b"/a\xe9.py", b"/d\xe9j\xe0/in.md", b"/.hid\xe9/in.md"):
+        with open(here + name, "wb") as f:
+            f.write(b"# Text\n\ncompaction [[n0]]\n")
+
+    out = root.build_index(rebuild=True)
+    left_out = {r"caf\xe9.md", r"caf\xe8.md", r"caf\xe9.pdf", r"a\xe9.py", "d\\xe9j\\xe0/"}
+    assert out["docs"] == 3 and set(out["unlisted"]) == left_out
+    assert {h["path"] for h in root.search("compaction")["hits"]} == {"n0.md", "n1.md", "n2.md"}
+    json.dumps(root.files(), ensure_ascii=False).encode()
+    said = root.files(status="failed")["files"]
+    assert {row["path"] for row in said} == left_out and "not valid UTF-8" in said[0]["reason"]
+    assert root._run_files(within=["n0.md"])["counts"]["failed"] == 0, "an allow-list does not name what is outside it"
+    assert first_source_file(tmp_path) is None
+    assert ObsidianFSBackend(str(tmp_path)).backlinks("n0") == []

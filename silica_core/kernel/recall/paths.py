@@ -644,6 +644,17 @@ def _ignore_patterns(vault) -> tuple[frozenset[str], tuple[str, ...], tuple[str,
     return frozenset(names), tuple(globs), tuple(paths)
 
 
+def is_text(name: str) -> bool:
+    """Whether `name`, of a file or a folder, can be written as UTF-8."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        # The bytes of another encoding, as an old zip leaves them (`caf\xe9.pdf`):
+        # no index and no answer in JSON can hold such a path.
+        return False
+    return True
+
+
 def ignore_matcher(vault) -> Callable[[str], bool]:
     """Predicate over a directory NAME: True ⇒ do not walk it. Matches by
     name at any depth, like NOISE_DIRS itself; the path patterns need the
@@ -744,10 +755,10 @@ def _source_files(root: str | Path) -> Iterator[str]:
     for here, dirs, files in os.walk(root):
         inside = os.path.relpath(here, root).replace(os.sep, "/")
         prefix = "" if inside == "." else inside + "/"
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not skip(prefix + d))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and is_text(d) and not skip(prefix + d))
         for name in sorted(files):
             rel = prefix + name
-            if name.startswith(".") or not is_source(rel) or skip(rel):
+            if name.startswith(".") or not is_text(name) or not is_source(rel) or skip(rel):
                 continue
             try:
                 if os.path.getsize(os.path.join(here, name)) <= CODE_MAX_BYTES:
