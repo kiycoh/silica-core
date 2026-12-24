@@ -47,6 +47,7 @@ from silica_core.kernel.recall.paths import (
     atomic_write_bytes,
     contain_in_vault,
     ignore_matcher,
+    is_text,
     is_source_leaf,
 )
 logger = logging.getLogger(__name__)
@@ -179,7 +180,7 @@ class ObsidianFSBackend(GraphIndexMixin):
         skip = ignore_matcher(self.vault_path)
         stamps: dict[str, float] = {}
         for root, dirs, _files in os.walk(self.vault_path):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and not skip(d)]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and is_text(d) and not skip(d)]
             try:
                 stamps[root] = os.stat(root).st_mtime
             except OSError:
@@ -438,9 +439,11 @@ class ObsidianFSBackend(GraphIndexMixin):
             # `.silicaignore` adds: a vault adopted as-is can be a repo root,
             # where node_modules/ alone would flood the note graph with
             # thousands of third-party READMEs.
-            dirs[:] = [d for d in dirs if not d.startswith(".") and not skip(d)]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and is_text(d) and not skip(d)]
 
             for file in files:
+                if not is_text(file):
+                    continue
                 if not file.endswith(".md"):
                     # Asset census, same walk for free (the dirent is already
                     # in hand). Extension-filtered so a repo-root vault's
