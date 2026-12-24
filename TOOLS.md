@@ -737,6 +737,8 @@ Reply: `{path, version, created, lint: [{kind, target, line}]}`.
 
 - Refuses with `error.changed` when `expect_version` does not match, and
   with `bad_argument` when `create_only` is set and the file exists.
+- A cancelled call that had already started still writes the note: read it
+  before writing again.
 - The gate covers only writes made through this tool. Undo is git. The core
   keeps no journal, snapshot, or rollback of its own.
 - Templates, tags, related notes, and other vault conventions belong to an
