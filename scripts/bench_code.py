@@ -143,6 +143,12 @@ def silica_arm(task: dict, mode: str, k: int, per_doc: int) -> tuple[list[dict],
     ms = 1000 * (time.time() - t0)
     if "error" in r:
         return [], 0, ms, {"error": r["error"]}
+    if mode == "hybrid" and r["dense"].get("state") != "ready":
+        # A new index has no vectors until they are built: the search then answers by
+        # words alone, and until 2026-12-25 this arm recorded that as its hybrid score.
+        raise SystemExit(f"the hybrid arm would measure words alone on {task['root']}: dense is "
+                         f"{r['dense'].get('state')} ({r['dense'].get('hint', 'no hint')}). "
+                         "Build the vectors first, then run it again")
     hits = [{"file": h["path"], "range": h.get("span") or [h["line"], h["line"]], "anchor": h["line"],
              "section": h["section"]} for h in r["hits"]]
     return hits, len(json.dumps(r["hits"])), ms, {"index": r["index"]["state"], "dense": r["dense"].get("state"),
