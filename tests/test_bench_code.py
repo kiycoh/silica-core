@@ -26,7 +26,11 @@ def _reply(dense: dict) -> dict:
 
 def test_the_hybrid_arm_stops_when_the_vectors_did_not_run(tmp_path, monkeypatch):
     import silica_core.core as core
+    from silica_core.config import CONFIG
 
+    # The arm sets the engine's configuration for its run: put back, or the tests after this one search with it.
+    for name in ("vault_path", "index_code", "embedding_base_url", "embedding_model"):
+        monkeypatch.setattr(CONFIG, name, getattr(CONFIG, name))
     task = {"root": str(tmp_path), "question": "where is f"}
     monkeypatch.setattr(core, "search", lambda *a, **k: _reply({"state": "no_vectors", "hint": "run `silica-core index --embed`"}))
     with pytest.raises(SystemExit, match="words alone.*no_vectors"):
