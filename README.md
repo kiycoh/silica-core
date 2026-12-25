@@ -450,6 +450,11 @@ The vectors of notes are taken over as they are. The old files, `embed.json` and
 disk, 17 to 34 MB for 32,000 sections by the model: an older version that opens the same folder still
 uses them. When none does, they can be deleted by hand. Nothing here deletes them.
 
+Code is the other way round. This version cuts fourteen more languages by
+function, Go and Rust among them. An older silica-core that searches an index
+this version built finds none of their functions until it rebuilds the index
+itself, with its own `silica-core index --rebuild`.
+
 ### When a folder changes kind
 
 The first source file in a folder of documents, or the last one gone from a
