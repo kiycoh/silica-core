@@ -237,9 +237,9 @@ is +0.135 over zvec-grep's hybrid (95% interval +0.01 to +0.27), paired per
 question. The fusion also gains +0.21 MRR and +0.30 symbol hit over Silica's
 lexical arm; no reranker or graph expansion is involved.
 
-On this measured scope, Silica is a compact, local, SOTA-competitive
-retriever: it matches zvec-grep on BEIR and leads the paired SWE-QA
-code-localization replay with the same embedder.
+On this measured scope, Silica matches zvec-grep 0.2.2 on BEIR and leads
+the paired SWE-QA code-localization replay with the same embedder. Later
+versions of zvec-grep were not run.
 
 The static model is kept for code. On documents, at 100,019 passages and with
 the whole question as the query, it ranked below words alone (MRR@20 0.536 against
