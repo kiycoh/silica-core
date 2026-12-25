@@ -71,7 +71,7 @@ def test_source_a_parser_cannot_read_falls_back_to_windows(monkeypatch):
 
     def no_grammar(_language):
         raise RuntimeError("no network, no grammar")
-    monkeypatch.setattr("silica_core.kernel.code.codeast.definitions._UNAVAILABLE", set())
+    monkeypatch.setattr("silica_core.kernel.code.codeast.definitions._UNAVAILABLE", {})
     monkeypatch.setattr(tree_sitter_language_pack, "get_parser", no_grammar)
     assert [title for _off, _part, title in units("a.go", CASES["a.go"][0])] == [""]
 
@@ -86,7 +86,7 @@ def test_a_parser_that_cannot_be_had_is_asked_for_once(monkeypatch):
     def no_grammar(language):
         asked.append(language)
         raise RuntimeError("timed out")
-    monkeypatch.setattr(definitions, "_UNAVAILABLE", set())
+    monkeypatch.setattr(definitions, "_UNAVAILABLE", {})
     monkeypatch.setattr(tree_sitter_language_pack, "get_parser", no_grammar)
     for _ in range(3):
         assert outline("a.go", CASES["a.go"][0]) == []

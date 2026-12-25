@@ -61,8 +61,8 @@ def check_converters(config: Any) -> CheckResult:
 
 
 def check_parsers(config: Any) -> CheckResult:
-    """A file indexed with no network holds windows and not functions, and once
-    its parser is there it goes on so until it changes, or a rebuild."""
+    """A file indexed with no network holds windows and not functions, until a
+    build downloads its parser and cuts it again."""
     from collections import Counter
 
     from silica_core.core import _load_meta
@@ -70,7 +70,7 @@ def check_parsers(config: Any) -> CheckResult:
     if without:
         files = ", ".join(f"{grammar} ({n} file{'s' * (n > 1)})" for grammar, n in sorted(without.items()))
         return CheckResult("parsers", "warn", f"indexed with no parser, so no function is named: {files}",
-                           "with a network, run `silica-core index --rebuild`: it downloads them from GitHub")
+                           "with a network, run `silica-core index`: it downloads them from GitHub and names the functions")
     return CheckResult("parsers", "ok", "none missing when the code here was indexed" if config.index_code else
                        "none needed, this folder is not searched as code")
 

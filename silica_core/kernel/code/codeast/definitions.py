@@ -46,9 +46,33 @@ _ELIXIR_LEAVES = frozenset({"def", "defp", "defmacro", "defmacrop", "defguard", 
 _CLAUSES = frozenset({"haskell", "elixir"})
 
 
-# The parsers come from the network once: where it does not answer, one wait
-# is enough for this process, not one a file.
-_UNAVAILABLE: set[str] = set()
+# The parsers come from the network once: where it does not answer (over 70 s,
+# 2026-12-25), one wait is enough for this process, not one a file. Kept with
+# whether the disk held the parser then: once another process has downloaded it,
+# it is tried again, and one that does not load is not.
+_UNAVAILABLE: dict[str, bool] = {}
+
+
+def on_disk(grammar: str) -> bool:
+    """Whether its parser can be had with no network: 0.01 ms, a listing of the pack's folder."""
+    try:
+        from tree_sitter_language_pack import downloaded_languages
+        return grammar in downloaded_languages()
+    except Exception:  # no pack, or its folder cannot be read: then it has no parser to give either
+        return False
+
+
+def has_parser(grammar: str) -> bool:
+    """Whether its parser can be had, downloaded now if need be."""
+    if grammar in _UNAVAILABLE and _UNAVAILABLE[grammar] == on_disk(grammar):
+        return False
+    try:
+        from tree_sitter_language_pack import get_parser
+        get_parser(grammar)
+    except Exception:
+        _UNAVAILABLE[grammar] = on_disk(grammar)
+        return False
+    return True
 
 
 def definitions(rel: str, source: str) -> list[Symbol]:
@@ -58,15 +82,11 @@ def definitions(rel: str, source: str) -> list[Symbol]:
     language = DEFINITION_LANGUAGES.get(os.path.splitext(rel)[1].lower())
     if language is None:
         return []
-    if language in _UNAVAILABLE:
+    if not has_parser(language):
         return []
     try:
         from tree_sitter_language_pack import get_parser
         parser = get_parser(language)
-    except Exception:
-        _UNAVAILABLE.add(language)
-        return []
-    try:
         # The tree stays named while its nodes are read
         tree = parser.parse(source.encode("utf-8"))
         return _walk(tree.root_node, language)
