@@ -34,7 +34,7 @@ from silica_core.config import CONFIG
 from silica_core.kernel.code.codeast.base import CODE_MAX_BYTES, read_as_code
 from silica_core.kernel.code.codeorder import ordered as _code_ordered
 from silica_core.kernel.code.codeunits import outline as _code_outline
-from silica_core.kernel.code.codeunits import missing_parser
+from silica_core.kernel.code.codeunits import absent_parser, has_parser, missing_parser, on_disk
 from silica_core.kernel.code.codeunits import units as _code_units
 from silica_core.kernel.link.ast import parse_headings
 from silica_core.kernel.recall import paths as _paths
@@ -838,7 +838,19 @@ def _load_meta() -> dict:
     for rel in meta.get("units", {}):
         if rel in stamps and code_at.get(rel) != stamps[rel]:
             stamps[rel] = _RECUT
+    _mark_parsers_had(meta)
     return meta
+
+
+def _mark_parsers_had(meta: dict) -> None:
+    """`_RECUT` for each file cut in nameless windows for want of a parser the disk
+    holds now. One that is not there is not asked for: a search comes through here,
+    and a network that does not answer is over 70 s of waiting (2026-12-25)."""
+    without = meta.get("no_parser", {})
+    if had := {grammar for grammar in set(without.values()) if on_disk(grammar) and has_parser(grammar)}:
+        for rel, grammar in without.items():
+            if grammar in had and rel in meta["stamps"]:
+                meta["stamps"][rel] = _RECUT
 
 
 _KEPT_STAMPS: tuple[tuple, dict] | None = None
@@ -861,6 +873,7 @@ def _kept_meta() -> dict:
         kept = (which, _load_meta())
         if kept[1].get("built_at"):  # never built, or a reading that failed, which the next one may not
             _KEPT_STAMPS = kept
+    _mark_parsers_had(kept[1])  # a parser comes without the file moving
     return kept[1]
 
 
@@ -1231,6 +1244,9 @@ def build_index(rebuild: bool = False, embed: bool = False, live: dict[str, floa
             return busy if not wait else _error(
                 "index_busy", f"another process has been building this index for over {_LOCK_WAIT_S / 3600:.0f} hours, and "
                 "nothing was done here: if it hangs, stop it and run this again", **busy)
+        if wait:  # a build somebody asked for, or a server's at its start: a search's refresh waits for no download
+            for grammar in set(_load_meta().get("no_parser", {}).values()):
+                has_parser(grammar)
         return _build_index(rebuild, embed, live, allow_remote, progress)
 
 
@@ -1545,7 +1561,10 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
                 # here has it fifth (ADR-0181): `forget` drops them, as no
                 # offsets are the ones it would be embedded at
                 marked.add(rel)
-        marked |= _to_recut(meta, live)
+        recut = _to_recut(meta, live)
+        for rel in recut & nameless.keys():  # kept under a key the parser is no part of, so its windows would be served again
+            _sections_file(rel).unlink(missing_ok=True)
+        marked |= recut
         if marked:
             from silica_core import embeddings
             embeddings.forget(marked, lambda rel: [off for off, _t in _embed_units(rel)])
@@ -2056,7 +2075,7 @@ def _path_words(rel: str) -> str:
 _SECTION_CACHE_CHARS = 24_000_000
 # Keyed by root and code lane too: a copied root holds the same path at the same
 # mtime, and a call still pinned to the last root can fill an entry after a switch.
-_section_cache: OrderedDict[tuple[str, float, str, bool], tuple[str, list[tuple[int, str, Counter, int, str]]]] = OrderedDict()
+_section_cache: OrderedDict[tuple[str, float, str, bool], tuple[str, list[tuple[int, str, Counter, int, str]], str | None]] = OrderedDict()
 # The warm-up thread embeds through `_sections_of` while a search reads it,
 # and an OrderedDict is not safe to iterate while another thread evicts.
 _SECTION_LOCK = threading.Lock()
@@ -2095,6 +2114,8 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
     stamp = (rel, full.stat().st_mtime, str(root), _is_code(rel))
     with _SECTION_LOCK:
         entry = _section_cache.get(stamp)
+        if entry is not None and entry[2] and on_disk(entry[2]):
+            entry = None  # cut for want of a parser that came since, by this process or another: the disk has the newer cut
         if entry is not None:
             _section_cache.move_to_end(stamp)
     if entry is None:
@@ -2115,13 +2136,13 @@ def _sections_of(key: str) -> tuple[str, list[tuple[int, str, Counter, int, str]
         if secs is None:
             secs = _cut(rel, kind, text, pages)
             _store_sections(rel, stored_key, text, secs)
-        entry = (text, secs)
+        entry = (text, secs, absent_parser(rel) if kind == "code" and not any(title for *_rest, title in secs) else None)
         with _SECTION_LOCK:
             _section_cache[stamp] = entry
-            held = sum(len(t) for t, _s in _section_cache.values())
+            held = sum(len(t) for t, *_rest in _section_cache.values())
             while held > _SECTION_CACHE_CHARS and len(_section_cache) > 1:  # the entry just read stays
                 held -= len(_section_cache.popitem(last=False)[1][0])
-    text, secs = entry
+    text, secs, _absent = entry
     return text, (secs if unit is None else [s for s in secs if s[0] == unit])
 
 

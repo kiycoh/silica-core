@@ -628,7 +628,7 @@ one sends your files, prompts or conversation anywhere.
   also downloads, once each, the `potion-retrieval-32M` and `shimmer` (1.5 MB)
   models from Hugging Face and the parsers of the languages it reads (19 MB on Linux) from GitHub.
   Without the parsers a source file is indexed in unnamed 80-line windows;
-  once they can be downloaded, `silica-core index --rebuild` names them.
+  once they can be downloaded, the server's next start or `silica-core index` names them.
   Nothing else is downloaded. If you ran `silica-core models install`, in
   folders of documents it starts [those models](#the-models-on-your-gpu).
 - **Indexing.** In a folder that isn't indexed yet, the mod shows an

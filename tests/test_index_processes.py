@@ -14,7 +14,7 @@ import pytest
 import silica_core.core as core
 from silica_core import cli
 from silica_core.config import CONFIG
-from silica_core.kernel.code import codeunits
+from silica_core.kernel.code.codeast import definitions
 from silica_core.kernel.recall import paths
 
 pytest.importorskip("tree_sitter_language_pack")
@@ -152,6 +152,6 @@ def test_a_build_killed_halfway_leaves_no_process_and_the_next_one_ends_it(folde
 
 def test_no_answer_of_a_parser_is_kept_from_the_check(folder, tmp_path, monkeypatch):
     """`doctor` reads which files had no parser from the index: the same with several processes."""
-    codeunits.has_parser.cache_clear()
+    definitions._UNAVAILABLE.clear()
     built(monkeypatch, tmp_path, "several", 2)
     assert orjson.loads(core._meta_path().read_bytes())["no_parser"] == {}
