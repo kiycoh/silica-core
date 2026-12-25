@@ -68,6 +68,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from glob import escape as glob_escape, glob
 from html.parser import HTMLParser
 from pathlib import Path
@@ -705,6 +706,74 @@ def drawn_pages(full: Path, pages: list[int]) -> list[int]:
     finally:
         pdf.close()
     return out
+
+
+# Pages looked at to learn a file's template. A box on three pages in ten is found among
+# forty with twelve of them, and a book of 900 pages costs what a deck of 40 does.
+_TEMPLATE_SAMPLE = 40
+
+
+def _large_pictures(page) -> set[tuple[float, ...]]:
+    """The place of each image over a tenth of the page, clipped to it, in hundredths of the page's size."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = page.get_bbox()
+    width, height = right - left, top - bottom
+    places: set[tuple[float, ...]] = set()
+    if width <= 0 or height <= 0:
+        return places
+    try:
+        for image in page.get_objects([pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+            try:
+                box = image.get_bounds()
+                holder = image.container
+                while holder is not None:  # PDFium gives a nested image's box in the form's own coordinates
+                    box = holder.get_matrix().on_rect(*box)
+                    holder = holder.container
+            except pdfium.PdfiumError:  # one image nobody can place: the page's others still tell
+                continue
+            x0, y0, x1, y1 = max(box[0], left), max(box[1], bottom), min(box[2], right), min(box[3], top)
+            if x1 > x0 and y1 > y0 and (x1 - x0) * (y1 - y0) > width * height / 10:
+                places.add((round((x0 - left) / width, 2), round((y0 - bottom) / height, 2),
+                            round((x1 - left) / width, 2), round((y1 - bottom) / height, 2)))
+    except pdfium.PdfiumError:  # an object PDFium cannot hand over ends the walk: what came before it stands
+        pass
+    return places
+
+
+def pictured_pages(full: Path, pages: list[int]) -> list[int]:
+    """Those of `pages` with a large picture of their own: one in the same place on
+    three pages in ten, or more, is the template's. At least on two, or in a file of
+    three pages a figure would be its own template."""
+    import pypdfium2 as pdfium
+
+    try:
+        pdf = pdfium.PdfDocument(str(full))
+    except Exception:  # as in `drawn_pages`: nothing known to say
+        return []
+
+    def places_on(n: int) -> set[tuple[float, ...]]:
+        try:
+            page = pdf[n - 1]
+        except pdfium.PdfiumError:  # its words were read, and what else it holds nobody can say
+            return set()
+        try:
+            return _large_pictures(page)
+        finally:
+            page.close()
+
+    try:
+        own = {n: places for n in pages if (places := places_on(n))}
+        if not own:
+            return []
+        count = len(pdf)
+        sample = range(1, count + 1) if count <= _TEMPLATE_SAMPLE else [
+            1 + i * count // _TEMPLATE_SAMPLE for i in range(_TEMPLATE_SAMPLE)]
+        seen = Counter(place for n in sample for place in (own[n] if n in own else places_on(n)))
+        template = {place for place, times in seen.items() if times >= max(2, 0.3 * len(sample))}
+        return [n for n, places in own.items() if places - template]
+    finally:
+        pdf.close()
 
 
 def _unread_by_text_layer(src: Path) -> list[int]:

@@ -23,6 +23,8 @@ def pdf_bytes(
     title: str | None = None,
     author: str | None = None,
     font_sizes: list[list[float]] | None = None,
+    pictures: dict[int, list[tuple[float, float, float, float]]] | None = None,
+    in_a_form: bool = False,
 ) -> bytes:
     """A real one-column PDF, one page per string, lines separated by "\\n";
     None is a scan, one image over the whole page and no text.
@@ -32,6 +34,8 @@ def pdf_bytes(
     it, nesting is not built). `creation_date` is the PDF form, e.g.
     "D:20240402093000+02'00'". `font_sizes`, when given, holds one size per
     line of each page (default 11 pt), so a test can stage a heading heuristic.
+    `pictures` gives a page (1-based) its images, each (x, y, width, height) in
+    points; `in_a_form` nests them in a form object, as PowerPoint and Keynote do.
     """
     objects: list[bytes] = []
 
@@ -50,6 +54,7 @@ def pdf_bytes(
     if toc:
         next_id += 1 + len(toc)
     info_id = next_id if (creation_date or title or author) else None
+    form_id = next_id + bool(info_id) if in_a_form else None
 
     add(b"<< /Type /Catalog /Pages 2 0 R"
         + (f" /Outlines {outlines_id} 0 R /PageMode /UseOutlines".encode() if toc else b"")
@@ -57,9 +62,10 @@ def pdf_bytes(
     kids = " ".join(f"{first_page_id + i} 0 R" for i in range(n_pages))
     add(f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode())
     add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    forms = f"/XObject << /P {form_id} 0 R >> " if form_id else ""
     for i in range(n_pages):
         add(f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 612 792] "
-            f"/Resources << /Font << /F1 {font_id} 0 R >> >> "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> {forms}>> "
             f"/Contents {content_ids[i]} 0 R >>".encode())
     for i, text in enumerate(pages):
         if text is None:
@@ -74,6 +80,9 @@ def pdf_bytes(
             stream += f"/F1 {size:g} Tf 1 0 0 1 72 {y:g} Tm ".encode() + _pdf_string(line) + b" Tj\n"
             y -= size * 1.6
         stream += b"ET"
+        for x, y, width, height in (pictures or {}).get(i + 1, []):
+            image = b"/P Do" if form_id else b"BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI"
+            stream += f"\nq {width:g} 0 0 {height:g} {x:g} {y:g} cm ".encode() + image + b" Q"
         add(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
     if toc:
         first, last = outlines_id + 1, outlines_id + len(toc)
@@ -100,6 +109,10 @@ def pdf_bytes(
         if creation_date:
             info += b" /CreationDate " + _pdf_string(creation_date)
         add(info + b" >>")
+    if form_id:  # an image half the form's size, which the form's own matrix doubles: both have to be followed
+        stream = b"q 0.5 0 0 0.5 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q"
+        add(b"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Matrix [2 0 0 2 0 0] /Length "
+            + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream")
 
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []

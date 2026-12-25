@@ -59,6 +59,13 @@ bound into a typed act is. It stays `indexed`, its row names those pages in
 `unread_pages` (`"2-7, 9"`), and the reply counts them whatever `status`
 filters; both are absent when there are none. A blank page is not one. No
 search reaches them, and `silica_read` of one is `error.unconverted`.
+A page with one or two words, a title or a number, is in `unread_pages` too
+when an image of its own covers more than a tenth of it: nobody read the
+figure. Its words are indexed and `silica_read` serves them. An image in the
+same place on three pages in ten, or more, is the template's and not the
+page's own (learnt from at most 40 pages spread over the file); so a scan
+whose every page has a typed number is not named. A drawing made of lines
+is not looked for.
 `silica-core import` with a reader that has no OCR (pdfium, the default, and
 opendataloader) writes the same pages in the note's frontmatter and prints
 them, so the listing and `silica_read` go on naming them for the PDF and for
@@ -331,7 +338,7 @@ prop_unknown?, prop_unreadable?, prop_uncomparable?, prop_hints?, prop_values?, 
   `silica_files(status=…)` and `unreadable()` name them. Until 2026-11-04
   `unconverted` counted only the PDFs found empty, and a folder of `.docx`
   contracts read `docs 0, unconverted 0`. `unread_pages` counts the pages of
-  the documents it did index that hold a scan and no text, as `silica_files`
+  the documents it did index that nobody read (section 1), as `silica_files`
   does, and is absent when there are none. The paths are not in the reply:
   through this surface deepseek-v4-flash-0731 called such a folder silent
   in 0 of 20 turns even with that 0 and no path named, because it asks

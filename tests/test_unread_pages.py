@@ -222,3 +222,93 @@ def test_a_hit_on_a_pdf_quotes_it_with_the_line_ends_a_read_gives(root, tmp_path
     # a window as wide as the first line and its CR ends between the two characters
     cut = [root.search("creditor", width=w)["hits"][0]["window"] for w in range(10, 40)]
     assert not [w for w in cut if "\r" in w]
+
+
+FIGURE = (100, 200, 400, 300)  # a quarter of the page
+
+
+def _listed(core) -> dict[str, str | None]:
+    return {f["path"]: f.get("unread_pages") for f in core.files()["files"]}
+
+
+@pytest.mark.parametrize("in_a_form", [False, True])
+def test_a_page_with_a_title_and_a_figure_is_named_and_still_gives_its_title(root, tmp_path, in_a_form):
+    (tmp_path / "deck.pdf").write_bytes(pdf_bytes(
+        ["Sorting algorithms", "Mergesort tree", "7", "A page with words enough to be read.", "Quicksort", "Heaps", None],
+        pictures={2: [FIGURE], 3: [(50, 50, 300, 500)], 4: [FIGURE], 5: [(100, 200, 100, 100)], 6: [(560, 200, 900, 90)]},
+        in_a_form=in_a_form))
+    root.build_index()
+    # not page 1, a title slide; nor 4, which has its words; nor 5, a small mark; nor 6, whose picture is nearly all off the page
+    assert _listed(root)["deck.pdf"] == "2-3, 7"
+    page = root.read("deck.pdf", section="p. 2")
+    assert page["text"].strip() == "Mergesort tree" and page["unread_pages"] == "2-3, 7"
+    assert root.read("deck.pdf", section="p. 7")["error"]["code"] == "unconverted"
+    found = root.search("mergesort")
+    assert [(h["path"], h["section"]) for h in found["hits"]] == [("deck.pdf", "p. 2")]
+    assert found["scope"]["unread_pages"] == {"files": 2, "pages": 5}
+
+
+def test_the_templates_picture_is_no_figure_and_one_pages_own_is(root, tmp_path):
+    """A long file is learnt from a sample of its pages, the same at every run."""
+    slides = [f"Part {n}" for n in range(1, 201)]
+    behind = {n: [(0, 0, 612, 792)] for n in range(1, 201)}
+    behind[77] = [(0, 0, 612, 792), FIGURE]
+    (tmp_path / "long.pdf").write_bytes(pdf_bytes(slides, pictures=behind))
+    # in a file this short one page is already three in ten: a picture alone in its place is not a template's
+    (tmp_path / "short.pdf").write_bytes(pdf_bytes(["Trees", "Closing words of the lecture."], pictures={1: [FIGURE]}))
+    root.build_index()
+    assert _listed(root)["long.pdf"] == "77" and _listed(root)["short.pdf"] == "1"
+
+
+def test_a_page_or_a_picture_pdfium_cannot_place_does_not_stop_the_index(root, tmp_path, monkeypatch):
+    import pypdfium2 as pdfium
+
+    (tmp_path / "deck.pdf").write_bytes(pdf_bytes(["Trees", "Heaps", "Graphs"], pictures={1: [FIGURE], 2: [(50, 50, 500, 500), FIGURE], 3: [(0, 0, 300, 700)]}))
+    open_page, place = pdfium.PdfDocument.__getitem__, pdfium.PdfObject.get_bounds
+
+    def broken_page(self, i):
+        if i == 0:
+            raise pdfium.PdfiumError("Failed to load page.")
+        return open_page(self, i)
+
+    def broken_box(self):
+        if place(self)[0] == 50:
+            raise pdfium.PdfiumError("Failed to locate pageobject.")
+        return place(self)
+
+    from silica_core.sources import convert
+    monkeypatch.setattr(pdfium.PdfDocument, "__getitem__", broken_page)
+    monkeypatch.setattr(pdfium.PdfObject, "get_bounds", broken_box)
+    assert convert.pictured_pages(tmp_path / "deck.pdf", [1, 2, 3]) == [2, 3]
+
+
+def test_an_index_and_an_answer_of_0_16_0_are_looked_at_again_without_a_rebuild(root, tmp_path):
+    (tmp_path / "deck.pdf").write_bytes(pdf_bytes(["Trees", "Closing words of the lecture."], pictures={1: [FIGURE]}))
+    root.build_index()
+
+    def as_0_16_0_left_it():
+        meta = root._load_meta()
+        meta.pop("unread_by", None)
+        meta["unread_pages"].pop("deck.pdf", None)
+        root._paths.atomic_write_bytes(root._meta_path(), root.orjson.dumps(meta))
+        root._paths.atomic_write_bytes(root._extract_cache("deck.pdf").with_suffix(".unread.json"),
+                                       root.orjson.dumps({"reader": "pdfium/1", "pages": []}))
+        return meta["built_at"]
+
+    as_0_16_0_left_it()
+    assert root.search("trees")["scope"]["unread_pages"] == {"files": 2, "pages": 3}
+    as_0_16_0_left_it()
+    assert _listed(root)["deck.pdf"] == "1"
+    as_0_16_0_left_it()
+    assert root.read("deck.pdf")["unread_pages"] == "1"
+
+    # 0.16.0 beside this version: its build keeps the keys it does not know, and moves `built_at`
+    root.search("trees")
+    meta = root._load_meta()
+    meta["unread_pages"].pop("deck.pdf")
+    meta["built_at"] = meta["source_built_at"] = meta["built_at"] + 1
+    root._paths.atomic_write_bytes(root._meta_path(), root.orjson.dumps(meta))
+    assert root.search("trees")["scope"]["unread_pages"] == {"files": 2, "pages": 3}
+    built = root._load_meta()["built_at"]
+    root.search("trees")
+    assert root._load_meta()["built_at"] == built, "counted once, not at every search"

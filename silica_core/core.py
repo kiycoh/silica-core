@@ -605,15 +605,21 @@ def _pdf_text(rel: str, full: Path) -> tuple[str, list[dict], str]:
     return text, (pages if text else []), "" if text else "no text layer"
 
 
+# What counts as an unread page, 2 since a title over a figure does. With it goes
+# whatever an earlier version kept: an answer in `.unread.json`, a count in the index's meta.
+_UNREAD_RULE = 2
+
+
 def _unread_pages(rel: str, full: Path) -> list[int]:
-    """The pages of an indexed PDF that hold something and no text: a scan bound
-    into a typed act, as a notice of service is. The index never ranks them, and
+    """The pages of an indexed PDF that hold something nobody read: a scan bound
+    into a typed act, as a notice of service is, or a figure under a title. The
+    index never ranks the first and ranks the second by its title alone, and
     until 2026-12-12 nothing said so: `unconverted` is a PDF with no text at all.
 
     Kept in a file of its own beside the extraction, not in the page map, whose
     shape earlier versions on the same folder read (`_pdf_text`). So an index
     built before this answers too, and a listing opens a PDF once."""
-    from silica_core.sources.convert import drawn_pages
+    from silica_core.sources.convert import drawn_pages, pictured_pages
 
     kept = _extract_cache(rel).with_suffix(".unread.json")
     reader = getattr(_ENGINE_PIN, "pin", None)
@@ -621,16 +627,28 @@ def _unread_pages(rel: str, full: Path) -> list[int]:
     try:
         if kept.stat().st_mtime >= full.stat().st_mtime:
             saved = orjson.loads(kept.read_bytes())
-            if saved["reader"] == name:
+            if saved["reader"] == name and saved["rule"] == _UNREAD_RULE:
                 return saved["pages"]
     except (OSError, ValueError, KeyError, TypeError):
         pass  # never looked at, or by a version with another shape: looked at below
     text, pages, _reason = _pdf_text(rel, full)
     ends = [p["offset"] for p in pages[1:]] + [len(text)]
-    silent = [p["page"] for p, end in zip(pages, ends) if not text[p["offset"]:end].strip()]
-    unread = drawn_pages(full, silent) if silent else []
-    _paths.atomic_write_bytes(kept, orjson.dumps({"reader": name, "pages": unread}))
+    silent, titled = [], []
+    for p, end in zip(pages, ends):
+        body = text[p["offset"]:end]
+        if not body.strip():
+            silent.append(p["page"])
+        elif 1 <= sum(1 for _ in itertools.islice(re.finditer(r"\w+", body), 3)) <= 2:
+            titled.append(p["page"])
+    unread = sorted((drawn_pages(full, silent) if silent else []) + (pictured_pages(full, titled) if titled else []))
+    _paths.atomic_write_bytes(kept, orjson.dumps({"reader": name, "rule": _UNREAD_RULE, "pages": unread}))
     return unread
+
+
+def _unread_recounted(meta: dict) -> bool:
+    """Whether every PDF's count in the meta is by this rule. An older version sharing
+    the folder keeps the key as it was and moves `built_at`, so its build shows."""
+    return "unread_pages" in meta and meta.get("unread_by") == [_UNREAD_RULE, meta.get("built_at")]
 
 
 def _noted_unread(text: str) -> str:
@@ -1176,6 +1194,7 @@ def _flush(store, meta: dict, failed: dict) -> None:
     # `built_at` alone, so a search scans the notes only when the two differ:
     # the scan is 9.9 ms at 65,000 stamps, at every search (2026-11-28).
     meta["built_at"] = meta["source_built_at"] = time.time()
+    meta["unread_by"] = [_UNREAD_RULE, meta["built_at"]]
     _paths.atomic_write_bytes(_meta_path(), orjson.dumps(meta))
     _paths.atomic_write_bytes(_paths.index_dir() / "failures.json", orjson.dumps(failed))
     # The dir's name is a one-way digest of the root, so without this nothing
@@ -1496,10 +1515,15 @@ def _build_index(rebuild: bool = False, embed: bool = False, live: dict[str, flo
         # Document -> how many of its pages nobody read (`_unread_count`), kept here
         # because a search counts them and must not open a file to do it. An index
         # from before the count gets it once, from what is already extracted.
+        recounted = _unread_recounted(meta)
         if "unread_pages" not in meta:
-            meta["unread_pages"] = {r: n for r in stamps if r.lower().endswith((".pdf", ".md"))
-                                    if (n := _unread_count(r, "" if r.lower().endswith(".pdf") else _head(root / r)))}
+            meta["unread_pages"] = {r: n for r in stamps if r.lower().endswith(".md") if (n := _unread_count(r, _head(root / r)))}
         unread: dict[str, int] = meta["unread_pages"]
+        if not recounted:  # a PDF already looked at by this rule costs one small file read
+            for rel in [r for r in stamps if r.lower().endswith(".pdf") and r in live]:
+                unread.pop(rel, None)
+                if pages := _unread_count(rel, ""):
+                    unread[rel] = pages
         marked: set[str] = set()
         for rel in [r for r, mt in stamps.items() if r.lower().endswith(".md") and source_at.get(r) != mt]:
             head = _head(root / rel)
@@ -1824,8 +1848,8 @@ def silica_files(
     that sidecar is indexed instead, and both rows carry `source_state`:
     `stale` means the original changed after the conversion, `unverifiable`
     that the sidecar records no hash of it or its original is not under the
-    root. `unread_pages` on a PDF or its `.md` names the pages that are a scan
-    or a drawing nobody read: no search reaches them. `since` keeps only what was modified after a time, dated: what
+    root. `unread_pages` on a PDF or its `.md` names the pages that hold a scan,
+    a drawing or a figure nobody read: a search finds such a page by its title at most. `since` keeps only what was modified after a time, dated: what
     changed since a session you remember. `index.state` is `cold` when nothing was
     ever indexed: an empty listing there is not "no files". `properties`, on the
     first page once a server has gathered it, names what `prop` and `order` can ask for: the keys the folder's
@@ -2364,7 +2388,7 @@ def _search(query: str, scope: str, k: int, per_doc: int | None, width: int, que
     left_out = state["state"] == "stale" and state["pending"] > STALE_BUDGET and _left_out(meta, live)
     if warm["state"] != "warming" and (
             state["state"] == "cold" or (state["state"] == "stale" and state["pending"] <= STALE_BUDGET)
-            or (state["state"] == "ready" and (unsourced or "unread_pages" not in meta))
+            or (state["state"] == "ready" and (unsourced or not _unread_recounted(meta)))
             # however many: a unit is found by where it starts, and none starts where the older cut put it
             or _to_recut(meta, live) or left_out):
         # `wait=False`: another process mid-build is served around, not waited for
@@ -3101,10 +3125,10 @@ def _run_read(path: str, start: int = 1, end: int = 0, section: str = "", max_ch
         if not m or not 1 <= int(m.group(1)) <= len(page_starts):
             return _error("not_found", f"no page matches {section!r}", pages=len(page_starts))
         n = int(m.group(1))
-        if n in page_list(noted):
-            return _unread_error(n, rel)
         start = page_starts[n - 1][1]
         end = page_starts[n][1] - 2 if n < len(page_starts) else len(lines)
+        if n in page_list(noted) and not "".join(lines[start - 1:end]).strip():  # a title over a figure is still served
+            return _unread_error(n, rel)
     elif section.strip() and (at := _marked_page(text, section, rel)) is not None:
         start, end = at[0], at[1] or len(lines)
     elif section.strip():
