@@ -119,11 +119,20 @@ _SOFT_BREAK = re.compile(r"(?<![^\W_])([^\W_]+)\ufffe([^\W_]+)")
 # Path segments cap at 32 characters: converted papers carry MinerU asset
 # names like `images/<64 hex>.jpg`, unique per document and therefore
 # maximally rare — the worst kind of noise a lexical index can hold.
+#
+# `\d` is every script's digits and "never mid-token" lists ASCII's alone, so a
+# run of Arabic digits was read again from each of them: 0.4 s for 4,000, by the
+# square. A quantity starts inside a run only where nothing before it was tried:
+# after a digit that was itself mid-token, or after a date or time that ended
+# there. ponytail: a run that alternates ASCII and other digits is still read by
+# the square, for no lookbehind of a fixed width sees its start; use a scanner of
+# digit runs if a real text ever holds one of over 4,000.
 _ATOM = re.compile(r"""
     (?<![A-Za-z0-9._/-])(?:                                             # never mid-token
       \d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2})?)?                 # 2026-09-08, 2026-09-08T14:30
     | v\d+(?:\.\d+)+(?:-[A-Za-z0-9.]+)?                                 # v0.4.0-rc1, v1.2
-    | \d+(?:\.\d+)?[A-Za-z]{1,4}(?![A-Za-z0-9])                         # 100ms, 5GB, 0.3s
+    | (?:(?<!\d)|(?<=[A-Za-z0-9._/-]\d)|(?<=[-:]\d\d))
+      \d+(?:\.\d+)?[A-Za-z]{1,4}(?![A-Za-z0-9])                         # 100ms, 5GB, 0.3s
     | [A-Za-z0-9_-]{2,32}(?:/[A-Za-z0-9._-]{1,32}){2,}                  # docs/research/papers
     | [A-Za-z0-9_-]{2,32}/[A-Za-z0-9_-]{1,32}\.[A-Za-z]{1,5}(?![A-Za-z])  # docs/file.md
     )
