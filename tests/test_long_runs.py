@@ -9,6 +9,7 @@ import random
 import re
 import time
 
+from silica_core.kernel.link import ast
 from silica_core.kernel.recall import lexical
 
 LONG = 64_000
@@ -66,3 +67,16 @@ def test_the_anchored_quantity_finds_what_the_plain_one_found():
     assert sum(bool(re.search(r"\d٣[A-Za-z]", text)) for text in texts) > 3_000, "too few of the strings reach the anchor"
     for text in texts:
         assert spans(lexical._ATOM, text) == spans(plain, text), ascii(text)
+
+
+def test_a_long_run_of_open_brackets_is_read_for_links_in_little_time():
+    assert seconds(ast.extract_links, "[" * LONG) < 10  # 1 s here, all of it the CommonMark parser's
+
+
+def test_the_anchored_wikilink_finds_what_the_plain_one_found():
+    plain = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
+    texts = ["[[a]]", "[[[a]]", "[[[[a|b]]]]", "[[]]", "[[[]]", "[[a]][[b]]", "[[a [[b]]"]
+    texts += random_texts(["[", "[[", "[[", "]", "]]", "]]", "|", "a", "b", " ", "#", "!", "\n"])
+    assert sum(bool(plain.search(text)) for text in texts) > 3_000, "too few of the strings hold a link to compare"
+    for text in texts:
+        assert spans(ast._WIKILINK_WHOLE_RE, text) == spans(plain, text), ascii(text)
