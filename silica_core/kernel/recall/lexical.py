@@ -98,7 +98,10 @@ _WORD = re.compile(r"[^\W_]+")
 # (a real compound): measured 25 to 198 per paper under docs/research. The
 # marker is `\W`, so `_WORD` already yields the two halves; the joined form is
 # emitted alongside them, never instead, and both readings stay searchable.
-_SOFT_BREAK = re.compile(r"([^\W_]+)\ufffe([^\W_]+)")
+# The lookbehind changes no match, since the leftmost one always starts its word:
+# without it the scan starts again at every letter of a word that holds no break,
+# and one of 64,000 letters took 36 s (2026-12-28).
+_SOFT_BREAK = re.compile(r"(?<![^\W_])([^\W_]+)\ufffe([^\W_]+)")
 # Structured shapes `_WORD` would shred into fragments the whole corpus
 # shares: a date becomes three common numbers, a path four common words.
 # Matched on the original text and emitted lowercased ALONGSIDE those
@@ -183,7 +186,7 @@ def _tokens(text: str) -> list[str]:
     term and the year it contains.
     """
     out = [m.group(0).lower() for m in _ATOM.finditer(text)]
-    if "\ufffe" in text:  # the pattern takes the square of a word's length: 13 s on one of 40,000 characters
+    if "\ufffe" in text:  # few texts hold one, and the scan is a quarter of this function's time
         out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
     for identifier in _IDENT.findall(text):
         out.extend(_identifier_terms(identifier))
