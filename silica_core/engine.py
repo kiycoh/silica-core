@@ -251,12 +251,22 @@ class Engine:
             return core._document_text(path, within)
 
     def build_index(self, *, rebuild: bool = False, embed: bool = False, allow_remote: bool = False,
-                    wait: bool = True, progress: Callable[[str, int, int], None] | None = None) -> dict:
+                    wait: bool = True, progress: Callable[[str, int, int], None] | None = None,
+                    live: dict[str, float] | None = None) -> dict:
         """Build or refresh the index. The build stays on this root even when a
         new Engine on another root is constructed meanwhile; a change of
-        embedder, index or PDF reader raises `EngineBusy` until it ends."""
+        embedder, index or PDF reader raises `EngineBusy` until it ends.
+
+        `live` (path -> mtime, `index_inventory()["live"]` or a part of it) is
+        what the build takes the root to hold, in place of a walk of its own: a
+        document at the stamp the index has is not read again, and one that is
+        not there leaves the index."""
+        if rebuild and live is not None:
+            # A rebuild drops everything first, and only the build's own walk
+            # tells it which documents the system would refuse to give back.
+            raise ValueError("a rebuild walks the root itself: pass live without rebuild")
         with self._entered(building=True):
-            built = core.build_index(rebuild=rebuild, embed=embed, allow_remote=allow_remote, wait=wait,
+            built = core.build_index(rebuild=rebuild, embed=embed, live=live, allow_remote=allow_remote, wait=wait,
                                      progress=progress)
         if embed and "error" not in built:  # after the build: until it ends no setting can change
             from silica_core import embeddings
