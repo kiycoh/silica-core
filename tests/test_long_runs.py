@@ -9,6 +9,8 @@ import random
 import re
 import time
 
+import pytest
+
 from silica_core.kernel.link import ast
 from silica_core.kernel.recall import lexical
 
@@ -50,23 +52,29 @@ def test_the_anchored_soft_break_finds_what_the_plain_one_found():
         assert spans(lexical._SOFT_BREAK, text) == spans(plain, text), ascii(text)
 
 
-def test_a_long_run_of_digits_that_are_not_ascii_is_cut_in_no_time():
-    assert seconds(lexical._tokens, "٣" * LONG) < 1
+@pytest.mark.parametrize("run", ["٣", "1", "1٣", "٣1", "1٣५５", "11111٣५५5"], ids=ascii)
+def test_a_long_run_of_digits_of_any_scripts_is_cut_in_no_time(run):
+    text = (run * 250_000)[:250_000]
+    assert seconds(lexical._tokens, text) < 1
+    assert seconds(lexical._tokens, text + "." + text) < 2
 
 
-ATOM_PIECES = ["٣", "٣", "٣", "٣٣", "٣٣٣٣-٣٣-٣٣", "٣٣:٣٣", "2026-09-08", "T14:30", ":٣٣", "1", "2", "-", ".", ".٣", ":", " ", "v1.2",
-               "v٣.٣", "ms", "GB", "a", "é", "_", "/", "ab/cd/ef", "ab/cd.md"]
+DIGIT_RUNS = ["٣" * 31, "٣" * 32, "५" * 33, "٣" * 40, "1٣" * 20, "५1٣" * 15, "1" * 40, "٣" + "1" * 32, "٣" + "1" * 33]
+ATOM_PIECES = ["٣", "٣", "५", "٣٣", "٣٣٣٣-٣٣-٣٣", "٣٣:٣٣", "2026-09-08", "T14:30", ":٣٣", "1", "2", "-", ".", ".٣", ":", " ", "v1.2",
+               "v٣.٣", "ms", "GB", "a", "é", "_", "/", "ab/cd/ef", "ab/cd.md", *DIGIT_RUNS]
 
 
-def test_the_anchored_quantity_finds_what_the_plain_one_found():
-    anchor = r"(?:(?<!\d)|(?<=[A-Za-z0-9._/-]\d)|(?<=[-:]\d\d))"
-    assert lexical._ATOM.pattern.count(anchor) == 1
-    plain = re.compile(lexical._ATOM.pattern.replace(anchor, ""), lexical._ATOM.flags)
-    by_hand = ["٣ms", "a٣٣ms", "12٣٣ms", "٣٣٣٣-٣٣-٣٣٣٣ms", "2026-09-08T14:٣٣٣٣ms", "٣٣2026-09-08", "٣٣.٣٣ms", "٣٣.٣٣٣ ms"]
+def test_the_atoms_are_those_found_without_passing_over_digits():
+    passing_over = r"| (\d+)(?=\d{32})"
+    assert lexical._ATOM.pattern.count(passing_over) == 1
+    plain = re.compile(lexical._ATOM.pattern.replace(passing_over, ""), lexical._ATOM.flags)
+    by_hand = ["٣ms", "a٣٣ms", "12٣٣ms", "٣٣٣٣-٣٣-٣٣٣٣ms", "٣٣2026-09-08", "٣٣.٣٣ms"]
+    by_hand += [run + end for run in DIGIT_RUNS for end in ("ms", ".5ms", "/ab/cd", "/ab.md", "2026-09-08", "٣٣٣٣-٣٣-٣٣", " 5ms")]
     texts = by_hand + random_texts(ATOM_PIECES)
-    assert sum(bool(re.search(r"\d٣[A-Za-z]", text)) for text in texts) > 3_000, "too few of the strings reach the anchor"
+    assert sum(any(m.lastindex for m in lexical._ATOM.finditer(text)) for text in texts) > 3_000, "too few pass over digits"
     for text in texts:
-        assert spans(lexical._ATOM, text) == spans(plain, text), ascii(text)
+        found = [m.span() for m in lexical._ATOM.finditer(text) if not m.lastindex]
+        assert found == [m.span() for m in plain.finditer(text)], ascii(text)
 
 
 def test_a_long_run_of_open_brackets_is_read_for_links_in_little_time():

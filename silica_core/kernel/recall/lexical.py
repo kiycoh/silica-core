@@ -121,20 +121,19 @@ _SOFT_BREAK = re.compile(r"(?<![^\W_])([^\W_]+)\ufffe([^\W_]+)")
 # maximally rare — the worst kind of noise a lexical index can hold.
 #
 # `\d` is every script's digits and "never mid-token" lists ASCII's alone, so a
-# run of Arabic digits was read again from each of them: 0.4 s for 4,000, by the
-# square. A quantity starts inside a run only where nothing before it was tried:
-# after a digit that was itself mid-token, or after a date or time that ended
-# there. ponytail: a run that alternates ASCII and other digits is still read by
-# the square, for no lookbehind of a fixed width sees its start; use a scanner of
-# digit runs if a real text ever holds one of over 4,000.
+# long run of digits that are not all ASCII was read to its end again from most
+# of them: 250,000 stopped every search for minutes. Its last alternative is no
+# atom: where none starts, it passes over the run up to its last 32 digits, for
+# in between none can start either. A date needs `-` after four digits, a path
+# `/` after at most 32, and a quantity fails for the whole run or for none of it.
 _ATOM = re.compile(r"""
     (?<![A-Za-z0-9._/-])(?:                                             # never mid-token
       \d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2})?)?                 # 2026-09-08, 2026-09-08T14:30
     | v\d+(?:\.\d+)+(?:-[A-Za-z0-9.]+)?                                 # v0.4.0-rc1, v1.2
-    | (?:(?<!\d)|(?<=[A-Za-z0-9._/-]\d)|(?<=[-:]\d\d))
-      \d+(?:\.\d+)?[A-Za-z]{1,4}(?![A-Za-z0-9])                         # 100ms, 5GB, 0.3s
+    | \d+(?:\.\d+)?[A-Za-z]{1,4}(?![A-Za-z0-9])                         # 100ms, 5GB, 0.3s
     | [A-Za-z0-9_-]{2,32}(?:/[A-Za-z0-9._-]{1,32}){2,}                  # docs/research/papers
     | [A-Za-z0-9_-]{2,32}/[A-Za-z0-9_-]{1,32}\.[A-Za-z]{1,5}(?![A-Za-z])  # docs/file.md
+    | (\d+)(?=\d{32})                                                   # no atom: the one group, so it is told apart
     )
 """, re.X)
 # No camelCase segmentation here, and the omission is measured, not an
@@ -194,7 +193,7 @@ def _tokens(text: str) -> list[str]:
     fragments `_WORD` finds inside them, so `2026-09-08` is both one rare
     term and the year it contains.
     """
-    out = [m.group(0).lower() for m in _ATOM.finditer(text)]
+    out = [m.group(0).lower() for m in _ATOM.finditer(text) if not m.lastindex]
     if "\ufffe" in text:  # few texts hold one, and the scan is a quarter of this function's time
         out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
     for identifier in _IDENT.findall(text):
