@@ -359,6 +359,17 @@ def test_inventory_and_stamp(tmp_root):
     assert set(eng.index_inventory()) == {"stamps", "no_text", "live"} and eng.index_stamp()[0] > 0
 
 
+def test_a_build_takes_the_callers_inventory_for_its_own_walk(tmp_root, monkeypatch):
+    eng = Engine(tmp_root)
+    live = eng.index_inventory()["live"]
+    monkeypatch.setattr(core, "_inventory", lambda *a, **kw: pytest.fail("the build walked again"))
+    assert eng.build_index(live={"b.md": live["b.md"]})["docs"] == 1
+    assert eng.build_index(live=live)["changed"] == 1  # b.md is at its stamp: not read again
+    assert eng.build_index(live={"a/one.md": live["a/one.md"]})["docs"] == 1
+    with pytest.raises(ValueError, match="rebuild"):
+        eng.build_index(rebuild=True, live=live)
+
+
 def test_inventory_and_stamp_before_any_build(tmp_root):
     eng = Engine(tmp_root)
     assert eng.index_inventory()["no_text"] == {} and eng.index_stamp() == (0, 0)

@@ -809,6 +809,10 @@ holds now (the environment's, unless something wrote it since), and `configure(*
   embedder, index or PDF reader (`configure`, or a new Engine with other
   values) raises `EngineBusy`; a new Engine with the same three is allowed,
   and the running build keeps its own root and code lane.
+- `build_index(live=...)` builds from a map of path to mtime,
+  `index_inventory()["live"]` or a part of it, with no walk of its own: a
+  document at the stamp the index has is not read again, and one the map leaves
+  out leaves the index. With `rebuild` it raises `ValueError`.
 - `pdf_reader` replaces PDFium: a callable from a PDF's path to one text body
   per page, with a `name` that tags the extraction cache. It raises
   `PdfReaderError` with a message safe to show. PDFium's own cache stays the

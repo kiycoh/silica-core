@@ -98,7 +98,10 @@ _WORD = re.compile(r"[^\W_]+")
 # (a real compound): measured 25 to 198 per paper under docs/research. The
 # marker is `\W`, so `_WORD` already yields the two halves; the joined form is
 # emitted alongside them, never instead, and both readings stay searchable.
-_SOFT_BREAK = re.compile(r"([^\W_]+)\ufffe([^\W_]+)")
+# The lookbehind changes no match, since the leftmost one always starts its word:
+# without it the scan starts again at every letter of a word that holds no break,
+# and one of 64,000 letters took 36 s (2026-12-28).
+_SOFT_BREAK = re.compile(r"(?<![^\W_])([^\W_]+)\ufffe([^\W_]+)")
 # Structured shapes `_WORD` would shred into fragments the whole corpus
 # shares: a date becomes three common numbers, a path four common words.
 # Matched on the original text and emitted lowercased ALONGSIDE those
@@ -116,6 +119,13 @@ _SOFT_BREAK = re.compile(r"([^\W_]+)\ufffe([^\W_]+)")
 # Path segments cap at 32 characters: converted papers carry MinerU asset
 # names like `images/<64 hex>.jpg`, unique per document and therefore
 # maximally rare — the worst kind of noise a lexical index can hold.
+#
+# `\d` is every script's digits and "never mid-token" lists ASCII's alone, so a
+# long run of digits that are not all ASCII was read to its end again from most
+# of them: 250,000 stopped every search for minutes. Its last alternative is no
+# atom: where none starts, it passes over the run up to its last 32 digits, for
+# in between none can start either. A date needs `-` after four digits, a path
+# `/` after at most 32, and a quantity fails for the whole run or for none of it.
 _ATOM = re.compile(r"""
     (?<![A-Za-z0-9._/-])(?:                                             # never mid-token
       \d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2})?)?                 # 2026-09-08, 2026-09-08T14:30
@@ -123,6 +133,7 @@ _ATOM = re.compile(r"""
     | \d+(?:\.\d+)?[A-Za-z]{1,4}(?![A-Za-z0-9])                         # 100ms, 5GB, 0.3s
     | [A-Za-z0-9_-]{2,32}(?:/[A-Za-z0-9._-]{1,32}){2,}                  # docs/research/papers
     | [A-Za-z0-9_-]{2,32}/[A-Za-z0-9_-]{1,32}\.[A-Za-z]{1,5}(?![A-Za-z])  # docs/file.md
+    | (\d+)(?=\d{32})                                                   # no atom: the one group, so it is told apart
     )
 """, re.X)
 # No camelCase segmentation here, and the omission is measured, not an
@@ -182,8 +193,8 @@ def _tokens(text: str) -> list[str]:
     fragments `_WORD` finds inside them, so `2026-09-08` is both one rare
     term and the year it contains.
     """
-    out = [m.group(0).lower() for m in _ATOM.finditer(text)]
-    if "\ufffe" in text:  # the pattern takes the square of a word's length: 13 s on one of 40,000 characters
+    out = [m.group(0).lower() for m in _ATOM.finditer(text) if not m.lastindex]
+    if "\ufffe" in text:  # few texts hold one, and the scan is a quarter of this function's time
         out.extend(_fold((m.group(1) + m.group(2)).lower()) for m in _SOFT_BREAK.finditer(text))
     for identifier in _IDENT.findall(text):
         out.extend(_identifier_terms(identifier))

@@ -31,6 +31,10 @@ NON_MD_EXTENSIONS = (
 # and [[Target#anchor]] (everything before the first | or #). The shared regex
 # for quick target scans; extract_links below is the full AST-aware version.
 WIKILINK_TARGET_RE = re.compile(r"\[\[([^\]|#]+)")
+# The closed link. The lookbehind changes no match, since the leftmost one always
+# starts its run of brackets: without it 64,000 `[` in a row were each read to the
+# end, 90 s (2026-12-28).
+_WIKILINK_WHOLE_RE = re.compile(r"(?<!\[)\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
 
 
 # Every marker that can make `_extract_links_ast` return anything. It reads
@@ -197,7 +201,7 @@ def _extract_refs_ast(content: str) -> tuple[list[str], list[str], list[str]]:
     files: list[str] = []
     for text in text_pieces:
         # Match [[target]] links (allowing characters like # and ^)
-        raw_targets = re.findall(r'\[\[([^\]|]+)(?:\|[^\]]*)?\]\]', text)
+        raw_targets = _WIKILINK_WHOLE_RE.findall(text)
         for t in raw_targets:
             t = t.strip().replace("''", "'")
             if not t:
