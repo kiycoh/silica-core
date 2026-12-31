@@ -17,7 +17,7 @@ uv run silica-core doctor              # sanity-check the environment
 
 ```bash
 uv run pytest -q                                                              # tests must pass
-uv run lint-imports && uv run mypy silica && uv run ruff check silica tests   # so must these
+uv run lint-imports && uv run mypy silica_core && uv run ruff check silica_core tests   # so must these
 ```
 
 If you touch ranking, run the acceptance check on a corpus of your own and the
